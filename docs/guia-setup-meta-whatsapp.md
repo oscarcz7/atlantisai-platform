@@ -20,7 +20,7 @@ Documento operativo para habilitar el canal de WhatsApp y los agentes de IA de l
   - **NO** puede estar registrada actualmente en WhatsApp personal ni en WhatsApp Business App.
   - Debe poder recibir **1 SMS o 1 llamada** de verificación al registrarla en Meta.
 - [ ] **Perfil del edificio:** Nombre visible (*Display Name*, ej. `Edificio NOAH`) y logo cuadrado (mínimo 640×640 px).
-- [ ] **Tarjeta corporativa** en Meta Business (las respuestas dentro de las 24 h iniciadas por el residente son **gratuitas**; solo se cobran las plantillas proactivas *Utility* fuera de esa ventana).
+- [ ] **Tarjeta corporativa** en Meta Business. Desde el **1 de octubre de 2026** Meta cobra por mensaje: las respuestas de servicio son gratis solo hasta 1.000 por número al mes, y las plantillas de utilidad se cobran también dentro de la ventana de 24 h. Fuente: [precios de WhatsApp Business Platform](https://developers.facebook.com/docs/whatsapp/pricing).
 
 ---
 
@@ -128,7 +128,7 @@ Mientras tú desarrollas y pruebas el 100 % del bot con tu cuenta personal de pr
 2. **Acceso de Administrador/Desarrollador para ti:**
    - Que te inviten por correo como administrador/desarrollador dentro de ese Portafolio Empresarial (así no usas tus datos ni tu tarjeta para producción).
 3. **Método de pago en Meta Business:**
-   - Tarjeta corporativa registrada en *WhatsApp Manager → Billing* (para las plantillas *Utility* fuera de la ventana de 24 h; las respuestas dentro de 24 h son gratuitas).
+   - Tarjeta corporativa registrada en *WhatsApp Manager → Billing*. Desde octubre de 2026 se cobra por mensaje (ver sección 1); las respuestas de servicio son gratis hasta 1.000 por número al mes.
 4. **Línea telefónica nueva y dedicada para Edificio NOAH:**
    - Número **sin WhatsApp personal ni WhatsApp Business App activo**, capaz de recibir 1 SMS o llamada de verificación.
    - Nombre visible oficial (`Edificio NOAH`) y logo cuadrado (mín. 640×640 px).
@@ -141,7 +141,8 @@ Mientras tú desarrollas y pruebas el 100 % del bot con tu cuenta personal de pr
 
 Cuando tengas estos 5 datos de tu cuenta de pruebas listos, implementamos y probamos el módulo `messaging` + `ai` (orquestador y 4 agentes):
 - [ ] `WA_PHONE_NUMBER_ID` (número de prueba de Meta)
-- [ ] `WA_ACCESS_TOKEN` (temporal 24 h para probar hoy, o System User permanente)
+- [ ] `WA_WABA_ID` (identificador de la cuenta de mensajes en API Setup)
+- [ ] `WA_ACCESS_TOKEN` (usuario del sistema con vencimiento *Nunca*; el de 24 h solo para una primera prueba)
 - [ ] `WA_APP_SECRET`
 - [ ] `WA_VERIFY_TOKEN`
 - [ ] `LLM_PROVIDER` y `LLM_API_KEY`

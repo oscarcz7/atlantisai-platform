@@ -55,6 +55,7 @@ export const DEFAULT_RATE_LIMIT_RULES: RateLimitRule[] = [
   { pattern: /^\/auth\/refresh$/, limit: 60, windowMs: 60_000 },
   { pattern: /^\/access\/passes\//, limit: 60, windowMs: 60_000 },
   { pattern: /^\/access\/gateway\//, limit: 600, windowMs: 60_000 },
+  { pattern: /^\/webhooks\/whatsapp$/, limit: 600, windowMs: 60_000 },
 ];
 
 export function createRateLimitMiddleware(

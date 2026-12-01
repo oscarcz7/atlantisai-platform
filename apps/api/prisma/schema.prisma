@@ -129,6 +129,8 @@ model Tenant {
   contacts     Json?
   officeHours  Json?    @map("office_hours")
   bankAccounts Json?    @map("bank_accounts")
+  /// Meta phone_number_id of the building's WhatsApp number (inbound webhook routing)
+  whatsappPhoneNumberId String? @unique @map("whatsapp_phone_number_id")
   /// SHA-256 of the per-tenant Edge Gateway token (plaintext is shown once on rotation)
   gatewayTokenHash      String?   @unique @map("gateway_token_hash")
   gatewayTokenRotatedAt DateTime? @map("gateway_token_rotated_at") @db.Timestamptz
@@ -150,6 +152,7 @@ model Tenant {
   credentials     Credential[]
   gatewayCommands GatewayCommand[]
   accessEvents    AccessEvent[]
+  waMessages      WaMessage[]
 
   @@map("tenants")
 }
@@ -795,4 +798,24 @@ model AccessEvent {
   @@index([tenantId, occurredAt])
   @@index([tenantId, readerId])
   @@map("access_events")
+}
+
+/// Inbound WhatsApp messages, stored once per Meta message id (forced RLS)
+model WaMessage {
+  id               String   @id @db.Uuid
+  tenantId         String   @map("tenant_id") @db.Uuid
+  waMessageId      String   @map("wa_message_id")
+  direction        String   @default("INBOUND")
+  fromWaId         String   @map("from_wa_id")
+  messageType      String   @map("message_type")
+  bodyText         String?  @map("body_text")
+  messageTimestamp DateTime @map("message_timestamp") @db.Timestamptz
+  receivedAt       DateTime @default(now()) @map("received_at") @db.Timestamptz
+  processedAt      DateTime? @map("processed_at") @db.Timestamptz
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, waMessageId])
+  @@index([tenantId, fromWaId, receivedAt])
+  @@map("wa_messages")
 }

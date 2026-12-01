@@ -18,6 +18,11 @@ Pasos que Terraform y el pipeline **no** hacen solos. Se ejecutan en orden la pr
 | `PASS_SIGNING_SECRET` | `openssl rand -hex 32` |
 | `GATEWAY_API_TOKEN` | cualquier valor aleatorio. En producción **no se usa**: cada edificio tiene su propio token. |
 | `SENTRY_DSN` | DSN del proyecto en Sentry |
+| `WA_ACCESS_TOKEN` | Token del usuario del sistema `noah-platform-bot` con vencimiento *Nunca* (no el de API Setup, que vence en 24 h) |
+| `WA_APP_SECRET` | App Secret de la app de producción (Configuración de la app → Básica) |
+| `WA_VERIFY_TOKEN` | Cadena aleatoria (`openssl rand -hex 24`); debe coincidir con la configuración del webhook en Meta |
+
+Variables normales del API: `WA_WABA_ID` (identificador de la cuenta de mensajes). El número de cada edificio no va en variables: se guarda en `tenants.whatsapp_phone_number_id`.
 
 ## 2. Roles de base de datos (Cloud SQL)
 
@@ -49,6 +54,16 @@ REVOKE UPDATE, DELETE, TRUNCATE ON audit_logs, staff_auth_audits FROM noah_app;
 ```
 
 Verificación: `SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname='noah_app';` debe dar `f | f`.
+
+## 2 bis. Canal de WhatsApp (solo si el edificio lo usa)
+
+1. Crear la app de producción y el usuario del sistema dentro del portafolio de la empresa. No reutilizar la app de desarrollo.
+2. Suscribir la app a la cuenta de WhatsApp de producción:
+   `POST https://graph.facebook.com/<versión>/<WA_WABA_ID>/subscribed_apps` con el token del usuario del sistema.
+3. En Meta → WhatsApp → Configuración → Webhook: URL `https://api.<dominio>/webhooks/whatsapp`, el verify token de Secret Manager, y suscribirse al campo `messages`.
+4. Asignar el número al edificio:
+   `UPDATE tenants SET whatsapp_phone_number_id = '<phone_number_id>' WHERE code = '<edificio>';`
+5. Verificar que `GET /webhooks/whatsapp` con el token correcto responda el challenge, y que un mensaje de prueba aparezca en `wa_messages`.
 
 ## 3. Primer despliegue
 

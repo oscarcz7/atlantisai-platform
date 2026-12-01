@@ -9,6 +9,7 @@ import { CadastreModule } from './modules/cadastre/cadastre.module.js';
 import { CatalogModule } from './modules/catalog/catalog.module.js';
 import { HealthModule } from './modules/health/health.module.js';
 import { IncidentsModule } from './modules/incidents/incidents.module.js';
+import { MessagingModule } from './modules/messaging/messaging.module.js';
 import { ReservationsModule } from './modules/reservations/reservations.module.js';
 import { TenantsModule } from './modules/tenants/tenants.module.js';
 import { VisitsModule } from './modules/visits/visits.module.js';
@@ -27,6 +28,7 @@ import { VisitsModule } from './modules/visits/visits.module.js';
     VisitsModule,
     IncidentsModule,
     AuditModule,
+    MessagingModule,
     HealthModule,
   ],
 })

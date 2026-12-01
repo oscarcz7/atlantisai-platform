@@ -3,15 +3,40 @@
 ## Modelo
 
 - Un número por edificio, todos bajo el mismo portafolio empresarial de Meta.
-- El tenant se identifica por `metadata.phone_number_id` del webhook; la persona, por `wa_id` (E.164 sin «+»).
+- El edificio se identifica por `metadata.phone_number_id` del webhook (columna `tenants.whatsapp_phone_number_id`); la persona, por `wa_id` (E.164 sin «+»).
 - Desarrollo con el número de prueba de Meta (hasta 5 destinatarios registrados). Producción con el número real tras registrarlo.
+
+## Estado de implementación
+
+| Pieza | Estado |
+| --- | --- |
+| Webhook `GET`/`POST /webhooks/whatsapp` (verificación, firma, respuesta 200) | Implementado (`apps/api/src/modules/messaging/`) |
+| Tabla `wa_messages` con RLS forzado, idempotente por `wa_message_id` | Implementado (migración `20261201000000_whatsapp_inbound`) |
+| Columna `tenants.whatsapp_phone_number_id` (único) | Implementado |
+| Cola `wa-inbound` (encolado de cada mensaje nuevo) | Encolado implementado; **sin worker todavía** |
+| Identificación de persona por `wa_id` y conversaciones | Pendiente |
+| Orquestador y agentes de IA (`ai/`) | Pendiente |
+| Envío de mensajes (`WhatsAppClient`, `wa-outbound`, plantillas) | Pendiente |
+| Estados de entrega (`statuses`) | Ignorados por ahora |
 
 ## Webhook
 
-1. `GET /webhooks/whatsapp`: verificación con `hub.verify_token`.
-2. `POST /webhooks/whatsapp`: validar `X-Hub-Signature-256` con el app secret → responder 200 de inmediato → encolar en `wa-inbound`.
-3. Worker: deduplicar por `message.id`, resolver tenant y persona, actualizar `Conversation.lastInboundAt`, pasar al orquestador.
-4. Los estados de entrega (`statuses`) se guardan para métricas y reintentos.
+1. `GET /webhooks/whatsapp`: Meta envía `hub.mode`, `hub.verify_token` y `hub.challenge`. Si el token coincide con `WA_VERIFY_TOKEN`, responde el `hub.challenge`; si no, 403. Sin `WA_VERIFY_TOKEN` configurado responde 503.
+2. `POST /webhooks/whatsapp`: se valida `X-Hub-Signature-256` (HMAC-SHA256 del cuerpo crudo con `WA_APP_SECRET`, comparación en tiempo constante). Firma inválida o ausente: 401. Sin `WA_APP_SECRET`: 503 (falla cerrada).
+3. Con la firma válida, cada mensaje de usuario se resuelve a un edificio por `metadata.phone_number_id`. Un número desconocido se descarta y se cuenta en el log, sin guardar nada.
+4. Se guarda en `wa_messages` con `INSERT ... ON CONFLICT DO NOTHING`. Solo los mensajes realmente nuevos se encolan en `wa-inbound`, así que una entrega repetida de Meta no produce respuestas duplicadas.
+5. Responde 200 `{ "ok": true }`. Los logs registran conteos e identificadores de evento, nunca el texto del mensaje ni el número del residente.
+
+Variables: `WA_VERIFY_TOKEN`, `WA_APP_SECRET`, `WA_ACCESS_TOKEN`, `WA_PHONE_NUMBER_ID` (por edificio, en la base de datos), `WA_WABA_ID`.
+
+Pendiente para el webhook en producción: la rotación del token de acceso y la retención de 90 días de `wa_messages` (job programado de borrado de `body_text`).
+
+## Límites y costos (verificados 2026-12-01)
+
+- Meta cobra por mensaje entregado desde el 1 de julio de 2025. Desde el 1 de octubre de 2026, las respuestas de servicio son gratis solo hasta 1.000 por número al mes, y las plantillas de utilidad se cobran también dentro de la ventana de 24 h ([precios](https://developers.facebook.com/docs/whatsapp/pricing)).
+- Un portafolio nuevo empieza en 250 contactos únicos por día fuera de la ventana de atención; verificado el negocio, sube a 2.000 ([límites](https://developers.facebook.com/docs/whatsapp/messaging-limits)). Sin verificar, Meta niega aumentos ([buenas prácticas](https://developers.secure.facebook.com/docs/whatsapp/best-practices)).
+- Las respuestas dentro de la ventana de 24 h no cuentan para ese límite.
+- Tasa de Ecuador (Resto de Latinoamérica), octubre 2026: aproximadamente USD 0,013 por plantilla de utilidad y USD 0,085 por marketing, según terceros; confirmar en el rate card oficial de Meta antes de presupuestar.
 
 ## Envío
 

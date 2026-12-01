@@ -96,6 +96,9 @@ module "secrets" {
     "GATEWAY_API_TOKEN",
     "PASS_SIGNING_SECRET",
     "SENTRY_DSN",
+    "WA_ACCESS_TOKEN",
+    "WA_APP_SECRET",
+    "WA_VERIFY_TOKEN",
   ]
 }
 
@@ -150,6 +153,9 @@ module "api" {
     GATEWAY_API_TOKEN    = "GATEWAY_API_TOKEN"
     PASS_SIGNING_SECRET  = "PASS_SIGNING_SECRET"
     SENTRY_DSN           = "SENTRY_DSN"
+    WA_ACCESS_TOKEN      = "WA_ACCESS_TOKEN"
+    WA_APP_SECRET        = "WA_APP_SECRET"
+    WA_VERIFY_TOKEN      = "WA_VERIFY_TOKEN"
   }
 
   depends_on = [module.secrets, google_project_iam_member.api_secrets]

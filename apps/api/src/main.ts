@@ -18,7 +18,7 @@ async function bootstrap(): Promise<void> {
   }
 
   const logger = new JsonLogger();
-  const app = await NestFactory.create(AppModule, { logger });
+  const app = await NestFactory.create(AppModule, { logger, rawBody: true });
   // Behind Cloud Run's front end: trust N proxy hops so req.ip is the real client IP
   // (rightmost untrusted X-Forwarded-For entry; a client-forged XFF prefix is ignored).
   const trustHops = Number(process.env['TRUST_PROXY_HOPS'] ?? (process.env['NODE_ENV'] === 'production' ? 1 : 0));
