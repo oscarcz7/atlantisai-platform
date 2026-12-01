@@ -13,11 +13,16 @@
 | Webhook `GET`/`POST /webhooks/whatsapp` (verificación, firma, respuesta 200) | Implementado (`apps/api/src/modules/messaging/`) |
 | Tabla `wa_messages` con RLS forzado, idempotente por `wa_message_id` | Implementado (migración `20261201000000_whatsapp_inbound`) |
 | Columna `tenants.whatsapp_phone_number_id` (único) | Implementado |
-| Cola `wa-inbound` (encolado de cada mensaje nuevo) | Encolado implementado; **sin worker todavía** |
+| Cola `wa-inbound` (encolado de cada mensaje nuevo) | Implementado |
+| Worker `wa-inbound` (`InboundReplyService`): lee el mensaje, responde, guarda la salida como `OUTBOUND` y marca `processed_at`. Idempotente | Implementado; probado con dependencias simuladas |
+| Envío de texto libre (`WhatsAppClient`, Graph API `v27.0`) | Implementado; no probado de punta a punta (ver nota) |
+| Agente de conversación (`ConversationAgent`) | **Marcador**: `PlaceholderConversationAgent` responde que el asistente aún no está activo. Falta el agente con Claude (requiere `ANTHROPIC_API_KEY`) |
 | Identificación de persona por `wa_id` y conversaciones | Pendiente |
-| Orquestador y agentes de IA (`ai/`) | Pendiente |
-| Envío de mensajes (`WhatsAppClient`, `wa-outbound`, plantillas) | Pendiente |
+| Orquestador y herramientas del agente (`ai/`) | Pendiente |
+| `wa-outbound` (límite de velocidad, reintentos, plantillas) | Pendiente |
 | Estados de entrega (`statuses`) | Ignorados por ahora |
+
+Nota de prueba: el webhook y la respuesta están probados con eventos firmados simulados. En Meta, la entrega de mensajes reales de residentes al webhook todavía no se confirmó: la app homeAI está en modo desarrollo y el portafolio SimiosCode no está verificado. Hasta resolverlo, el ciclo completo (mensaje del residente → respuesta) no se puede probar con el número de prueba.
 
 ## Webhook
 
