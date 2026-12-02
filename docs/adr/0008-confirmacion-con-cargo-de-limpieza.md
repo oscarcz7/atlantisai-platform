@@ -18,7 +18,7 @@ Una excepción por canal (solo WhatsApp) viola el principio V de la constitució
 ## Consecuencias
 - El residente recibe el QR y el cargo queda visible en su estado de cuenta desde el primer momento.
 - Si la administración no confirma la política, el edificio vuelve a `false` sin cambiar código.
-- Riesgo: una reserva confirmada con cargo puede quedar sin pagar. La cancelación debe revertir el cargo (`ensureCleaningCharge` aún no lo hace; pendiente).
+- Riesgo: una reserva confirmada con cargo puede quedar sin pagar. Al cancelar, si no hay ningún pago registrado contra la reserva, el cargo de limpieza se revierte (`reverseUnpaidCleaningCharge`). Si hay pago, el cargo se mantiene (C03, no reembolsable).
 - Hasta que se resuelva, la confirmación por WhatsApp muestra el monto y las cuentas del edificio al residente.
 
 ## Alternativas descartadas

@@ -17,7 +17,12 @@ import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { AccessService } from '../access/access.service.js';
 import { assertAmenitiesInTenant } from '../../common/prisma/tenant-refs.js';
 import { computeArrearsMonths, reservationLedgerRef } from '../billing/arrears.js';
-import { chargeCents, ensureCleaningCharge, syncExtraGuestCharge } from '../billing/reservation-ledger.js';
+import {
+  chargeCents,
+  ensureCleaningCharge,
+  reverseUnpaidCleaningCharge,
+  syncExtraGuestCharge,
+} from '../billing/reservation-ledger.js';
 
 export interface CreateReservationInput {
   unitId: string;
@@ -481,12 +486,19 @@ export class ReservationsService {
       }
       const updated = await tx.reservation.findUniqueOrThrow({ where: { id: reservationId } });
       if (existing.unitId) {
-        // Extra guests never happened: reverse the pending charge. Cleaning stays (non-refundable).
+        // Extra guests never happened: reverse the pending charge.
         await syncExtraGuestCharge(tx, {
           tenantId: ctx.tenantId,
           unitId: existing.unitId,
           reservationId,
           targetCents: 0,
+          now,
+        });
+        // Cleaning stays (non-refundable) once paid; an unpaid cleaning charge is reversed (ADR-0008).
+        await reverseUnpaidCleaningCharge(tx, {
+          tenantId: ctx.tenantId,
+          unitId: existing.unitId,
+          reservationId,
           now,
         });
       }

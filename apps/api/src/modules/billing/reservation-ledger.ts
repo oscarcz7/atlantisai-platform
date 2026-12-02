@@ -71,3 +71,38 @@ export async function ensureCleaningCharge(
     },
   });
 }
+
+/**
+ * Cancellation of a reservation whose cleaning charge was never paid (ADR-0008): the posted
+ * CLEANING amount is reversed. Once any payment is recorded against the reservation, the charge
+ * is kept, because cleaning is non-refundable (C03). Returns the reversed amount in cents.
+ */
+export async function reverseUnpaidCleaningCharge(
+  tx: Tx,
+  params: { tenantId: string; unitId: string; reservationId: string; now: Date },
+): Promise<number> {
+  const reference = reservationLedgerRef(params.reservationId);
+  const paid = await tx.ledgerEntry.findFirst({
+    where: { tenantId: params.tenantId, unitId: params.unitId, reference, type: 'PAYMENT' },
+    select: { id: true },
+  });
+  if (paid) return 0;
+  const posted = await tx.ledgerEntry.aggregate({
+    where: { tenantId: params.tenantId, unitId: params.unitId, reference, type: 'CLEANING' },
+    _sum: { amountCents: true },
+  });
+  const outstanding = posted._sum.amountCents ?? 0;
+  if (outstanding <= 0) return 0;
+  await tx.ledgerEntry.create({
+    data: {
+      id: generateUuidV7(params.now.getTime()),
+      tenantId: params.tenantId,
+      unitId: params.unitId,
+      type: 'CLEANING',
+      amountCents: -outstanding,
+      description: 'Reverso de limpieza: reserva cancelada antes de pagar',
+      reference,
+    },
+  });
+  return outstanding;
+}
