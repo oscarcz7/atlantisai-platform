@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { ReservationsService } from '../reservations/reservations.service.js';
 import {
   DomainError,
   generateUuidV7,
@@ -77,6 +78,7 @@ export class CadastreService {
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(FieldEncryptionService) private readonly encryption: FieldEncryptionService,
+    @Inject(ReservationsService) private readonly reservations: ReservationsService,
   ) {}
 
   private async recordAudit(
@@ -337,8 +339,26 @@ export class CadastreService {
       if (!existing) {
         throw new DomainError('OCCUPANCY_NOT_FOUND', 'Ocupación no encontrada.', 404);
       }
+      const now = new Date();
       await tx.occupancy.delete({ where: { id: occupancyId } });
       await this.recordAudit(tx, ctx, 'OCCUPANCY_DELETED', 'Occupancy', occupancyId, existing, null);
+      // Last occupancy of this person in the unit: future bookings and QR access end with it (docs/business-rules.md, "Ocupaciones y permisos").
+      const remaining = await tx.occupancy.count({
+        where: {
+          tenantId: ctx.tenantId,
+          personId: existing.personId,
+          unitId: existing.unitId,
+          OR: [{ validTo: null }, { validTo: { gt: now } }],
+        },
+      });
+      if (remaining === 0) {
+        await this.reservations.releaseOccupancyInTx(tx, ctx, {
+          personId: existing.personId,
+          unitId: existing.unitId,
+          reason: 'Ocupación finalizada',
+          now,
+        });
+      }
       return { deleted: true };
     });
   }

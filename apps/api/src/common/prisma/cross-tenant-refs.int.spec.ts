@@ -11,7 +11,7 @@ describe('cross-tenant references are rejected (FK checks bypass RLS)', () => {
   const prisma = new PrismaService();
   const enc = new FieldEncryptionService();
   const catalog = new CatalogService(prisma);
-  const cadastre = new CadastreService(prisma, enc);
+  const cadastre = new CadastreService(prisma, enc, { releaseOccupancyInTx: async () => ({ cancelled: 0, revoked: 0 }) } as never);
   const billing = new BillingService(prisma);
   const visits = new VisitsService(prisma, enc);
   const a = generateUuidV7();

@@ -15,7 +15,7 @@ describe('Dashboard server-side logic (fees, due dates, parking, balance)', () =
   const encryption = new FieldEncryptionService();
   const tenantsService = new TenantsService(prisma);
   const catalogService = new CatalogService(prisma);
-  const cadastreService = new CadastreService(prisma, encryption);
+  const cadastreService = new CadastreService(prisma, encryption, { releaseOccupancyInTx: async () => ({ cancelled: 0, revoked: 0 }) } as never);
   const billingService = new BillingService(prisma);
   const visitsService = new VisitsService(prisma, encryption);
 

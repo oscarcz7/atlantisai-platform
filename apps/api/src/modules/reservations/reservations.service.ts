@@ -17,6 +17,7 @@ import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { AccessService } from '../access/access.service.js';
 import { assertAmenitiesInTenant } from '../../common/prisma/tenant-refs.js';
 import { computeArrearsMonths, reservationLedgerRef } from '../billing/arrears.js';
+import { releaseOccupancyInTx } from './occupancy-release.js';
 import {
   chargeCents,
   ensureCleaningCharge,
@@ -752,6 +753,71 @@ export class ReservationsService {
         { tenantId: t.id, actorType: 'SYSTEM', actorId: 'scheduler', channel: 'SYSTEM' },
         now,
       );
+    }
+    return total;
+  }
+
+  /**
+   * Ends access for a person in a unit (occupancy removed or expired). Runs in the caller's
+   * transaction; see occupancy-release.ts.
+   */
+  async releaseOccupancyInTx(
+    tx: Prisma.TransactionClient,
+    ctx: TenantContext,
+    params: { personId: string; unitId: string; reason: string; now: Date },
+  ) {
+    return releaseOccupancyInTx(
+      tx,
+      ctx,
+      {
+        revokeCredentials: (t, c, reservationId, now) =>
+          this.accessService
+            ? this.accessService.revokeCredentialsForReservationInTx(t, c, reservationId, now)
+            : Promise.resolve(0),
+      },
+      params,
+    );
+  }
+
+  /**
+   * Scheduled sweep: occupancies whose validTo has passed end access for that person in that unit,
+   * unless the person still holds another active occupancy there. Returns cancelled reservations.
+   */
+  async releaseEndedOccupanciesAllTenants(now: Date = new Date()): Promise<number> {
+    const tenants = await this.prisma.tenant.findMany({ select: { id: true } });
+    let total = 0;
+    for (const t of tenants) {
+      const ctx: TenantContext = { tenantId: t.id, actorType: 'SYSTEM', actorId: 'scheduler', channel: 'SYSTEM' };
+      total += await this.prisma.withTenant(ctx, async (tx) => {
+        const ended = await tx.occupancy.findMany({
+          where: { tenantId: t.id, validTo: { lte: now } },
+          select: { personId: true, unitId: true },
+        });
+        const seen = new Set<string>();
+        let cancelled = 0;
+        for (const o of ended) {
+          const key = `${o.personId}:${o.unitId}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const stillOccupies = await tx.occupancy.count({
+            where: {
+              tenantId: t.id,
+              personId: o.personId,
+              unitId: o.unitId,
+              OR: [{ validTo: null }, { validTo: { gt: now } }],
+            },
+          });
+          if (stillOccupies > 0) continue;
+          const result = await this.releaseOccupancyInTx(tx, ctx, {
+            personId: o.personId,
+            unitId: o.unitId,
+            reason: 'Ocupación finalizada',
+            now,
+          });
+          cancelled += result.cancelled;
+        }
+        return cancelled;
+      });
     }
     return total;
   }

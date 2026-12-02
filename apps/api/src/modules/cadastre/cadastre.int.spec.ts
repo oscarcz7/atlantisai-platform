@@ -9,7 +9,7 @@ describe('Cadastre integration (Spec 004)', () => {
   const prisma = new PrismaService();
   const encryption = new FieldEncryptionService();
   const catalogService = new CatalogService(prisma);
-  const cadastreService = new CadastreService(prisma, encryption);
+  const cadastreService = new CadastreService(prisma, encryption, { releaseOccupancyInTx: async () => ({ cancelled: 0, revoked: 0 }) } as never);
 
   const tenantId = generateUuidV7();
   const ctx: TenantContext = {

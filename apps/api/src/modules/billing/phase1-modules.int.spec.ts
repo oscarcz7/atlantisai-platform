@@ -18,7 +18,7 @@ describe('Phase 1 E2E Modules Integration (Specs 007–011)', () => {
   const encryption = new FieldEncryptionService();
   const tenantsService = new TenantsService(prisma);
   const catalogService = new CatalogService(prisma);
-  const cadastreService = new CadastreService(prisma, encryption);
+  const cadastreService = new CadastreService(prisma, encryption, { releaseOccupancyInTx: async () => ({ cancelled: 0, revoked: 0 }) } as never);
   const billingService = new BillingService(prisma);
   const reservationsService = new ReservationsService(prisma);
   const visitsService = new VisitsService(prisma, encryption);
