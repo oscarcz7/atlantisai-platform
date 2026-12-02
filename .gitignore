@@ -21,3 +21,6 @@ crash.log
 # Datos personales reales: nunca versionar (LOPDP)
 seed/*-cadastre.json
 seed/private/
+
+# Lista local de lectores para la PoC (IPs del edificio; no versionar).
+readers.json

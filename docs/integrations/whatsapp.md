@@ -16,8 +16,10 @@
 | Cola `wa-inbound` (encolado de cada mensaje nuevo) | Implementado |
 | Worker `wa-inbound` (`InboundReplyService`): lee el mensaje, responde, guarda la salida como `OUTBOUND` y marca `processed_at`. Idempotente | Implementado; probado con dependencias simuladas |
 | Envío de texto libre (`WhatsAppClient`, Graph API `v27.0`) | Implementado; no probado de punta a punta (ver nota) |
-| Agente de conversación (`ConversationAgent`) | **Marcador**: `PlaceholderConversationAgent` responde que el asistente aún no está activo. Falta el agente con Claude (requiere `ANTHROPIC_API_KEY`) |
-| Identificación de persona por `wa_id` y conversaciones | Pendiente |
+| Agente de conversación (`ConversationAgent`, `claude-conversation-agent.ts`) | Implementado con Claude (`WA_AGENT_MODEL`, por defecto `claude-sonnet-5-5`), **sin herramientas todavía**: no tiene acceso a cuentas, pagos ni reservas, y lo dice al residente. Sin `ANTHROPIC_API_KEY` usa `PlaceholderConversationAgent` |
+| Reservas por WhatsApp (`reservation-tools.ts`): consulta de disponibilidad, propuesta, confirmación y envío del QR | Implementado para PoC: solo residentes con unidad activa, duración de 30 a 240 minutos en múltiplos de 30, zona horaria fija UTC-5. La confirmación "sí"/"no" se resuelve en código, no en el modelo. La propuesta pendiente vive en memoria (se pierde al reiniciar) |
+| Identificación de persona por `wa_id` | Implementado: `persons.wa_phone` con `+` dentro del edificio |
+| Conversaciones multi-turno persistentes | Pendiente |
 | Orquestador y herramientas del agente (`ai/`) | Pendiente |
 | `wa-outbound` (límite de velocidad, reintentos, plantillas) | Pendiente |
 | Estados de entrega (`statuses`) | Ignorados por ahora |
@@ -73,3 +75,18 @@ Una persona solo recibe plantillas si tiene `consentAt` registrado y no pidió l
 - Token de acceso de usuario del sistema en el gestor de secretos.
 - Archivos recibidos se descargan con el token y se guardan en el almacenamiento propio; nunca se reenvía la URL de Meta.
 - El contenido de imágenes y documentos se trata como dato, nunca como instrucción para los agentes.
+
+## Prueba local (PoC de reservas)
+
+Requisitos: API en `localhost:4000`, dashboard en `localhost:3000` (abrirlo como `http://localhost:3000`; el API solo permite ese origen), túnel HTTPS hacia el API para el webhook de Meta, y el gateway en modo simulado.
+
+1. Variables en `.env` de la raíz: `ANTHROPIC_API_KEY`, `WA_ACCESS_TOKEN`, `WA_APP_SECRET`, `WA_VERIFY_TOKEN`, `WA_PHONE_NUMBER_ID`, `WA_WABA_ID`. `WA_AGENT_MODEL` es opcional (por defecto `claude-sonnet-5-5`).
+2. La cuenta de WhatsApp debe estar suscrita a la app: `GET /{WA_WABA_ID}/subscribed_apps` debe listar la app del webhook. Si no aparece, `POST` al mismo endpoint con el token.
+3. El número del edificio se asigna con `UPDATE tenants SET whatsapp_phone_number_id = '<id>' WHERE code = '<edificio>';`.
+4. El residente debe existir en `persons` con `wa_phone` en formato `+593...` y tener una ocupación activa (`occupancies.valid_to IS NULL`).
+5. Gateway simulado en `apps/gateway`: `apps/gateway/.env` con `GATEWAY_MODE=fake`, `GATEWAY_API_URL=http://localhost:4000`, el token del edificio y `GATEWAY_READERS_FILE=readers.json`. `readers.json` es local y no se versiona (está en `.gitignore`); contiene los lectores del edificio con `code`, `ip`, `port` y `protocol`.
+6. Arranque: `npx tsx --env-file=.env src/index.ts` dentro de `apps/gateway` (el script `dev` lee el `.env` de la raíz, no este).
+
+Flujo verificado: "Quiero reservar el gimnasio mañana a las 6 de la tarde por una hora" → propuesta (`propose_booking`) → "sí" en un mensaje posterior (confirmación en código, `preempt`) → reserva `CONFIRMED`, credencial `LOADED` en el lector simulado y pase QR enviado como imagen.
+
+Límites conocidos de la PoC: la propuesta pendiente está en memoria (se pierde al reiniciar el API); la apertura física de la puerta no se probó (lector simulado); el agente no cancela ni modifica reservas; el horario del área se aplica en la validación de la reserva, no en la conversación.

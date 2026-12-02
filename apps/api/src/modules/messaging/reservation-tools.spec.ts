@@ -1,0 +1,173 @@
+import { describe, expect, it } from 'vitest';
+import { createReservationTools, PendingBookingStore, type Resident } from './reservation-tools.js';
+
+// 1x1 transparent PNG, base64.
+const PNG_B64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+
+const resident: Resident = {
+  tenantId: 't1',
+  waId: '593978770599',
+  phoneNumberId: '1477735932087005',
+  personId: 'p1',
+  unitId: 'u1',
+  fullName: 'Residente Prueba',
+};
+
+/** Future date in Ecuador local time, so the "already passed" rule does not fire. */
+const FUTURE_DATE = '2099-01-15';
+
+function fakes(opts: { simulateOk?: boolean; createdStatus?: string } = {}) {
+  const sent: Array<{ caption?: string; mediaId: string }> = [];
+  const created: unknown[] = [];
+  const amenity = { id: 'a-gym', name: 'Gimnasio' };
+  const prisma = {
+    withTenant: async (_ctx: unknown, fn: (tx: unknown) => Promise<unknown>) =>
+      fn({ amenity: { findFirst: async ({ where }: { where: { code: string } }) => (where.code === 'GYM' ? amenity : null) } }),
+  };
+  const reservations = {
+    simulate: async () =>
+      opts.simulateOk === false ? { ok: false, message: 'Ya está reservado en ese horario.' } : { ok: true },
+    create: async (_ctx: unknown, input: unknown) => {
+      created.push(input);
+      return { id: 'r-1', status: opts.createdStatus ?? 'CONFIRMED' };
+    },
+  };
+  const access = {
+    getReservationTicket: async () => ({ qrDataUrl: `data:image/png;base64,${PNG_B64}` }),
+  };
+  const sender = {
+    sendText: async () => 'wamid.T',
+    uploadImage: async () => 'media-9',
+    sendImage: async (m: { caption?: string; mediaId: string }) => {
+      sent.push(m);
+      return 'wamid.IMG';
+    },
+  };
+  return { prisma, reservations, access, sender, pending: new PendingBookingStore(), sent, created };
+}
+
+function toolsFor(f: ReturnType<typeof fakes>, turnId: string, now = new Date('2026-12-02T10:00:00Z')) {
+  return createReservationTools(
+    { prisma: f.prisma as never, reservations: f.reservations as never, access: f.access as never, sender: f.sender as never, pending: f.pending, now: () => now },
+    resident,
+    turnId,
+  );
+}
+
+const slot = { amenity_code: 'gym', date: FUTURE_DATE, start_time: '18:00', duration_minutes: 60 };
+
+describe('reservation tools', () => {
+  it('check_availability reports availability without booking', async () => {
+    const f = fakes();
+    const out = await toolsFor(f, 'm1').run('check_availability', slot);
+    expect(out).toMatch(/Disponible: Gimnasio/);
+    expect(f.created).toHaveLength(0);
+  });
+
+  it('check_availability reports conflicts from the reservation rules', async () => {
+    const f = fakes({ simulateOk: false });
+    const out = await toolsFor(f, 'm1').run('check_availability', slot);
+    expect(out).toMatch(/Ya está reservado/);
+  });
+
+  it('rejects malformed input before touching the database', async () => {
+    const f = fakes();
+    const tools = toolsFor(f, 'm1');
+    expect(await tools.run('check_availability', { ...slot, date: '15/01/2099' })).toMatch(/YYYY-MM-DD/);
+    expect(await tools.run('check_availability', { ...slot, start_time: '25:00' })).toMatch(/HH:MM/);
+    expect(await tools.run('check_availability', { ...slot, duration_minutes: 45 })).toMatch(/múltiplo de 30/);
+    expect(await tools.run('check_availability', { ...slot, amenity_code: 'NOPE' })).toMatch(/No existe el área/);
+  });
+
+  it('refuses dates in the past', async () => {
+    const f = fakes();
+    const out = await toolsFor(f, 'm1').run('check_availability', { ...slot, date: '2020-01-01' });
+    expect(out).toMatch(/ya pasó/);
+  });
+
+  it('confirm_booking without a proposal does nothing', async () => {
+    const f = fakes();
+    const out = await toolsFor(f, 'm2').run('confirm_booking', {});
+    expect(out).toMatch(/No hay una propuesta pendiente/);
+    expect(f.created).toHaveLength(0);
+  });
+
+  it('confirm_booking in the same message as the proposal is refused', async () => {
+    const f = fakes();
+    const tools = toolsFor(f, 'm1');
+    await tools.run('propose_booking', slot);
+    const out = await tools.run('confirm_booking', {});
+    expect(out).toMatch(/mismo mensaje/);
+    expect(f.created).toHaveLength(0);
+  });
+
+  it('confirm_booking in a later message creates the reservation and sends the QR image', async () => {
+    const f = fakes();
+    await toolsFor(f, 'm1').run('propose_booking', slot);
+    const out = await toolsFor(f, 'm2').run('confirm_booking', {});
+
+    expect(out).toMatch(/Reserva confirmada/);
+    expect(f.created).toHaveLength(1);
+    expect(f.created[0]).toMatchObject({ unitId: 'u1', personId: 'p1', amenityIds: ['a-gym'], declaredAttendees: 1 });
+    expect(f.sent).toHaveLength(1);
+    expect(f.sent[0]!.mediaId).toBe('media-9');
+    expect(f.sent[0]!.caption).toMatch(/código QR/);
+  });
+
+  it('a confirmed proposal cannot be used twice', async () => {
+    const f = fakes();
+    await toolsFor(f, 'm1').run('propose_booking', slot);
+    await toolsFor(f, 'm2').run('confirm_booking', {});
+    const again = await toolsFor(f, 'm3').run('confirm_booking', {});
+    expect(again).toMatch(/No hay una propuesta pendiente/);
+    expect(f.created).toHaveLength(1);
+  });
+
+  it('a pending reservation tells the resident it is not confirmed and sends no QR', async () => {
+    const f = fakes({ createdStatus: 'PENDING_PAYMENT' });
+    await toolsFor(f, 'm1').run('propose_booking', slot);
+    const out = await toolsFor(f, 'm2').run('confirm_booking', {});
+    expect(out).toMatch(/pendiente de pago/);
+    expect(f.sent).toHaveLength(0);
+  });
+
+  it('a proposal expires after 15 minutes', async () => {
+    const store = new PendingBookingStore();
+    store.set('t1', 'w1', { amenityId: 'a', amenityName: 'A', startsAt: '', endsAt: '', proposedInTurn: 'm1', createdAt: 0 });
+    expect(store.get('t1', 'w1', 14 * 60_000)).toBeDefined();
+    expect(store.get('t1', 'w1', 16 * 60_000)).toBeUndefined();
+  });
+
+  it('preempt: a yes in a later message confirms the proposal in code', async () => {
+    const f = fakes();
+    await toolsFor(f, 'm1').run('propose_booking', slot);
+    const out = await toolsFor(f, 'm2').preempt!('Sí');
+    expect(out).toMatch(/Reserva confirmada/);
+    expect(f.created).toHaveLength(1);
+  });
+
+  it('preempt: a no clears the proposal and books nothing', async () => {
+    const f = fakes();
+    await toolsFor(f, 'm1').run('propose_booking', slot);
+    const out = await toolsFor(f, 'm2').preempt!('no');
+    expect(out).toMatch(/no hice ninguna reserva/);
+    expect(f.created).toHaveLength(0);
+    expect(f.pending.get('t1', resident.waId)).toBeUndefined();
+  });
+
+  it('preempt: any other text goes to the model', async () => {
+    const f = fakes();
+    await toolsFor(f, 'm1').run('propose_booking', slot);
+    expect(await toolsFor(f, 'm2').preempt!('mejor a las 7')).toBeNull();
+    expect(f.created).toHaveLength(0);
+  });
+
+  it('preempt: a yes in the same message as the proposal does not confirm', async () => {
+    const f = fakes();
+    const tools = toolsFor(f, 'm1');
+    await tools.run('propose_booking', slot);
+    expect(await tools.preempt!('sí')).toBeNull();
+    expect(f.created).toHaveLength(0);
+  });
+});
