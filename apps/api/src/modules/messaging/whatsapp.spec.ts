@@ -82,3 +82,33 @@ describe('extractInboundMessages', () => {
     expect(extractInboundMessages(long)[0]!.bodyText!.length).toBe(4096);
   });
 });
+
+describe('image messages', () => {
+  it('keeps the media id and mime type of an inbound image', () => {
+    const payload = {
+      object: 'whatsapp_business_account',
+      entry: [
+        {
+          changes: [
+            {
+              value: {
+                metadata: { phone_number_id: 'p1' },
+                messages: [
+                  {
+                    id: 'wamid.IMG',
+                    from: '593978770599',
+                    timestamp: '1796166000',
+                    type: 'image',
+                    image: { id: 'media-77', mime_type: 'image/jpeg' },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const [msg] = extractInboundMessages(payload);
+    expect(msg).toMatchObject({ messageType: 'image', mediaId: 'media-77', mediaMime: 'image/jpeg', bodyText: null });
+  });
+});

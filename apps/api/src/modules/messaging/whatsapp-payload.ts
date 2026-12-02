@@ -9,6 +9,9 @@ export interface InboundWhatsAppMessage {
   fromWaId: string;
   messageType: string;
   bodyText: string | null;
+  /** Meta media id for image messages (download with the system token). */
+  mediaId: string | null;
+  mediaMime: string | null;
   messageTimestamp: Date;
 }
 
@@ -41,6 +44,12 @@ export function extractInboundMessages(payload: unknown): InboundWhatsAppMessage
           messageType: type,
           bodyText: type === 'text' && isObj(message['text']) && typeof message['text']['body'] === 'string'
             ? (message['text']['body'] as string).slice(0, 4096)
+            : null,
+          mediaId: type === 'image' && isObj(message['image']) && typeof message['image']['id'] === 'string'
+            ? (message['image']['id'] as string)
+            : null,
+          mediaMime: type === 'image' && isObj(message['image']) && typeof message['image']['mime_type'] === 'string'
+            ? (message['image']['mime_type'] as string)
             : null,
           messageTimestamp: new Date(ts * 1000),
         });

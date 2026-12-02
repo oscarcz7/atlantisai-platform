@@ -810,6 +810,8 @@ model WaMessage {
   direction        String   @default("INBOUND")
   fromWaId         String   @map("from_wa_id")
   messageType      String   @map("message_type")
+  mediaId          String?   @map("media_id")
+  mediaMime        String?   @map("media_mime")
   bodyText         String?  @map("body_text")
   messageTimestamp DateTime @map("message_timestamp") @db.Timestamptz
   receivedAt       DateTime @default(now()) @map("received_at") @db.Timestamptz
@@ -820,4 +822,16 @@ model WaMessage {
   @@unique([tenantId, waMessageId])
   @@index([tenantId, fromWaId, receivedAt])
   @@map("wa_messages")
+}
+
+/// Stored image of a payment proof (PoC storage; see P-22). Tenant-isolated by RLS.
+model PaymentProofFile {
+  id             String   @id @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  paymentProofId String   @unique @map("payment_proof_id") @db.Uuid
+  mimeType       String   @map("mime_type")
+  content        Bytes
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  @@map("payment_proof_files")
 }

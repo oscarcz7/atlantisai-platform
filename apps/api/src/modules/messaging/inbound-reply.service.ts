@@ -3,10 +3,13 @@ import { generateUuidV7, type TenantContext } from '@noah/domain';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { JOB_QUEUE_TOKEN, type JobQueue } from '../../common/queue/job-queue.interface.js';
 import { AccessService } from '../access/access.service.js';
+import { BillingService } from '../billing/billing.service.js';
 import { ReservationsService } from '../reservations/reservations.service.js';
 import { CONVERSATION_AGENT, type ConversationAgent, type ConversationHistoryItem } from './conversation-agent.js';
 import { WA_INBOUND_QUEUE } from './inbound.service.js';
 import { createReservationTools, PendingBookingStore, type Resident } from './reservation-tools.js';
+import { handlePaymentProof } from './payment-proof-flow.js';
+import { PAYMENT_PROOF_EXTRACTOR, type PaymentProofExtractor } from './payment-proof-extractor.js';
 import { WHATSAPP_SENDER, type WhatsAppSender } from './whatsapp-client.js';
 
 export interface InboundReplyJob {
@@ -37,6 +40,8 @@ export class InboundReplyService implements OnApplicationBootstrap {
     @Inject(ReservationsService) private readonly reservations: ReservationsService,
     @Inject(AccessService) private readonly access: AccessService,
     @Inject(PendingBookingStore) private readonly pending: PendingBookingStore,
+    @Inject(BillingService) private readonly billing: BillingService,
+    @Inject(PAYMENT_PROOF_EXTRACTOR) private readonly extractor: PaymentProofExtractor,
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
@@ -60,8 +65,15 @@ export class InboundReplyService implements OnApplicationBootstrap {
     });
     const inbound = await this.prisma.withTenant(ctx, async (tx) => {
       const rows = await tx.$queryRaw<
-        Array<{ from_wa_id: string; message_type: string; body_text: string | null; processed_at: Date | null }>
-      >`SELECT from_wa_id, message_type, body_text, processed_at FROM wa_messages
+        Array<{
+          from_wa_id: string;
+          message_type: string;
+          body_text: string | null;
+          processed_at: Date | null;
+          media_id: string | null;
+          media_mime: string | null;
+        }>
+      >`SELECT from_wa_id, message_type, body_text, processed_at, media_id, media_mime FROM wa_messages
         WHERE wa_message_id = ${job.waMessageId} AND direction = 'INBOUND'`;
       return rows[0];
     });
@@ -92,10 +104,23 @@ export class InboundReplyService implements OnApplicationBootstrap {
 
   private async replyFor(
     job: InboundReplyJob,
-    inbound: { from_wa_id: string; message_type: string; body_text: string | null },
+    inbound: {
+      from_wa_id: string;
+      message_type: string;
+      body_text: string | null;
+      media_id: string | null;
+      media_mime: string | null;
+    },
     resident: Resident | null,
   ): Promise<string> {
     if (!resident) return NOT_REGISTERED_REPLY;
+    if (inbound.message_type === 'image') {
+      return handlePaymentProof(
+        { prisma: this.prisma, billing: this.billing, extractor: this.extractor, sender: this.sender },
+        resident,
+        { waMessageId: job.waMessageId, mediaId: inbound.media_id, mediaMime: inbound.media_mime },
+      );
+    }
     if (inbound.message_type !== 'text' || !inbound.body_text) return NON_TEXT_REPLY;
     const tools = createReservationTools(
       { prisma: this.prisma, reservations: this.reservations, access: this.access, sender: this.sender, pending: this.pending },

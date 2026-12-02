@@ -91,6 +91,7 @@ function sender(result: string | Error = 'wamid.OUT1') {
       },
       uploadImage: async () => 'media-1',
       sendImage: async () => 'wamid.IMG1',
+      downloadMedia: async () => ({ data: Buffer.from('x'), mimeType: 'image/png' }),
     },
   };
 }
@@ -101,7 +102,7 @@ describe('InboundReplyService.handle', () => {
   it('replies to the resident on the building number and stores the outbound message', async () => {
     const { prisma, executed } = fakePrisma(textRow);
     const s = sender();
-    const service = new InboundReplyService(prisma as never, {} as never, new PlaceholderConversationAgent(), s.impl, {} as never, {} as never, new PendingBookingStore());
+    const service = new InboundReplyService(prisma as never, {} as never, new PlaceholderConversationAgent(), s.impl, {} as never, {} as never, new PendingBookingStore(), {} as never, { extract: async () => null });
 
     await service.handle({ tenantId: 't1', waMessageId: 'wamid.IN1' });
 
@@ -116,7 +117,7 @@ describe('InboundReplyService.handle', () => {
   it('skips a message that was already answered (retry after crash)', async () => {
     const { prisma, executed } = fakePrisma({ ...textRow, processed_at: new Date() });
     const s = sender();
-    const service = new InboundReplyService(prisma as never, {} as never, new PlaceholderConversationAgent(), s.impl, {} as never, {} as never, new PendingBookingStore());
+    const service = new InboundReplyService(prisma as never, {} as never, new PlaceholderConversationAgent(), s.impl, {} as never, {} as never, new PendingBookingStore(), {} as never, { extract: async () => null });
 
     await service.handle({ tenantId: 't1', waMessageId: 'wamid.IN1' });
 
@@ -129,7 +130,7 @@ describe('InboundReplyService.handle', () => {
     const s = sender();
     let agentCalled = false;
     const agent = { reply: async () => { agentCalled = true; return 'x'; } };
-    const service = new InboundReplyService(prisma as never, {} as never, agent, s.impl, {} as never, {} as never, new PendingBookingStore());
+    const service = new InboundReplyService(prisma as never, {} as never, agent, s.impl, {} as never, {} as never, new PendingBookingStore(), {} as never, { extract: async () => null });
 
     await service.handle({ tenantId: 't1', waMessageId: 'wamid.IN1' });
 
@@ -142,7 +143,7 @@ describe('InboundReplyService.handle', () => {
     const s = sender();
     let received: { tools?: unknown } | undefined;
     const agent = { reply: async (turn: { tools?: unknown }) => { received = turn; return 'ok'; } };
-    const service = new InboundReplyService(prisma as never, {} as never, agent, s.impl, {} as never, {} as never, new PendingBookingStore());
+    const service = new InboundReplyService(prisma as never, {} as never, agent, s.impl, {} as never, {} as never, new PendingBookingStore(), {} as never, { extract: async () => null });
 
     await service.handle({ tenantId: 't1', waMessageId: 'wamid.IN1' });
 
@@ -150,9 +151,9 @@ describe('InboundReplyService.handle', () => {
   });
 
   it('answers non-text messages with the text-only notice', async () => {
-    const { prisma } = fakePrisma({ ...textRow, message_type: 'image', body_text: null });
+    const { prisma } = fakePrisma({ ...textRow, message_type: 'sticker', body_text: null });
     const s = sender();
-    const service = new InboundReplyService(prisma as never, {} as never, new PlaceholderConversationAgent(), s.impl, {} as never, {} as never, new PendingBookingStore());
+    const service = new InboundReplyService(prisma as never, {} as never, new PlaceholderConversationAgent(), s.impl, {} as never, {} as never, new PendingBookingStore(), {} as never, { extract: async () => null });
 
     await service.handle({ tenantId: 't1', waMessageId: 'wamid.IN1' });
 
@@ -162,7 +163,7 @@ describe('InboundReplyService.handle', () => {
   it('propagates a send failure so the job is retried and nothing is marked processed', async () => {
     const { prisma, executed } = fakePrisma(textRow);
     const s = sender(new WhatsAppApiError(400, 131047, 'outside window'));
-    const service = new InboundReplyService(prisma as never, {} as never, new PlaceholderConversationAgent(), s.impl, {} as never, {} as never, new PendingBookingStore());
+    const service = new InboundReplyService(prisma as never, {} as never, new PlaceholderConversationAgent(), s.impl, {} as never, {} as never, new PendingBookingStore(), {} as never, { extract: async () => null });
 
     await expect(service.handle({ tenantId: 't1', waMessageId: 'wamid.IN1' })).rejects.toThrow('outside window');
     expect(executed).toHaveLength(0);
@@ -171,7 +172,7 @@ describe('InboundReplyService.handle', () => {
   it('does nothing when the inbound row is unknown for this tenant', async () => {
     const { prisma } = fakePrisma(undefined);
     const s = sender();
-    const service = new InboundReplyService(prisma as never, {} as never, new PlaceholderConversationAgent(), s.impl, {} as never, {} as never, new PendingBookingStore());
+    const service = new InboundReplyService(prisma as never, {} as never, new PlaceholderConversationAgent(), s.impl, {} as never, {} as never, new PendingBookingStore(), {} as never, { extract: async () => null });
 
     await service.handle({ tenantId: 't1', waMessageId: 'wamid.NOPE' });
 

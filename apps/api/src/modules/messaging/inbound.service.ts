@@ -55,10 +55,10 @@ export class InboundService {
       const created = await this.prisma.withTenant(ctx, async (tx) => {
         const values = list.map((m) => Prisma.sql`(
           ${generateUuidV7(now.getTime())}::uuid, ${tenant.id}::uuid, ${m.waMessageId}, ${m.fromWaId},
-          ${m.messageType}, ${m.bodyText}, ${m.messageTimestamp}
+          ${m.messageType}, ${m.bodyText}, ${m.messageTimestamp}, ${m.mediaId}, ${m.mediaMime}
         )`);
         return tx.$queryRaw<Array<{ wa_message_id: string }>>`
-          INSERT INTO wa_messages (id, tenant_id, wa_message_id, from_wa_id, message_type, body_text, message_timestamp)
+          INSERT INTO wa_messages (id, tenant_id, wa_message_id, from_wa_id, message_type, body_text, message_timestamp, media_id, media_mime)
           VALUES ${Prisma.join(values)}
           ON CONFLICT (tenant_id, wa_message_id) DO NOTHING
           RETURNING wa_message_id`;

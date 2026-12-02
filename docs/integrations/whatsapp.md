@@ -20,7 +20,7 @@
 | Reservas por WhatsApp (`reservation-tools.ts`): consulta de disponibilidad, propuesta, confirmación y envío del QR | Implementado para PoC: solo residentes con unidad activa, duración de 30 a 240 minutos en múltiplos de 30, zona horaria fija UTC-5. La confirmación "sí"/"no" se resuelve en código, no en el modelo. La propuesta pendiente vive en memoria (se pierde al reiniciar) |
 | Identificación de persona por `wa_id` | Implementado: `persons.wa_phone` con `+` dentro del edificio |
 | Bot: listar reservas próximas, cancelar (con sí/no y política de anticipación) y reenviar el pase QR (`list_my_reservations`, `propose_cancellation`, `resend_pass`) | Implementado; solo sobre reservas del propio residente |
-| Bot: comprobante de pago por WhatsApp (`submit_payment_proof`) | **Pendiente**: requiere descargar la imagen desde Meta y crear el comprobante |
+| Bot: comprobante de pago por foto (`payment-proof-flow.ts`): descarga la imagen de Meta, Claude extrae banco, monto, fecha y referencia, y se crea el comprobante `PENDING` asociado a la reserva pendiente de pago. Staff lo aprueba en Finanzas | Implementado para PoC. Idempotente por mensaje. La imagen se guarda en la base (`payment_proof_files`, P-22). Pendiente: que Finanzas muestre la imagen |
 | Fin de ocupación: revoca QR y cancela reservas futuras de la unidad (al borrar la ocupación y por barrido cada 15 min) | Implementado (ADR pendiente; ver `business-rules.md`, "Ocupaciones y permisos") |
 | Conversaciones multi-turno persistentes | Pendiente |
 | Orquestador y herramientas del agente (`ai/`) | Pendiente |
@@ -93,3 +93,11 @@ Requisitos: API en `localhost:4000`, dashboard en `localhost:3000` (abrirlo como
 Flujo verificado: "Quiero reservar el gimnasio mañana a las 6 de la tarde por una hora" → propuesta (`propose_booking`) → "sí" en un mensaje posterior (confirmación en código, `preempt`) → reserva `CONFIRMED`, credencial `LOADED` en el lector simulado y pase QR enviado como imagen.
 
 Límites conocidos de la PoC: la propuesta pendiente está en memoria (se pierde al reiniciar el API); la apertura física de la puerta no se probó (lector simulado); el agente no cancela ni modifica reservas; el horario del área se aplica en la validación de la reserva, no en la conversación.
+
+## Comprobantes de pago por WhatsApp (PoC)
+
+- El residente envía una foto del comprobante. Si tiene una reserva en `PENDING_PAYMENT`, el bot descarga la imagen con el token del sistema y pide a Claude solo los datos (banco, monto, fecha, referencia). La imagen se trata como dato, no como instrucción.
+- El código valida los campos y crea el comprobante con `extractedBy: AI` y la reserva asociada. La reserva pasa a `IN_REVIEW`; la aprobación la hace el contador en Finanzas.
+- Si el monto no coincide con lo que debe pagar, el comprobante se registra igual y el residente lo sabe.
+- Limitaciones: la imagen se guarda en la base hasta que exista almacenamiento con URLs firmadas (P-22). Finanzas aún no muestra la imagen.
+

@@ -25,6 +25,8 @@ export interface WhatsAppSender {
   /** Uploads a PNG and returns its media id (valid for sending, not for storage). */
   uploadImage(phoneNumberId: string, png: Buffer): Promise<string>;
   sendImage(message: WhatsAppImageMessage): Promise<string>;
+  /** Downloads an inbound media file (image) by its Meta id. */
+  downloadMedia(mediaId: string): Promise<{ data: Buffer; mimeType: string }>;
 }
 
 export class WhatsAppApiError extends Error {
@@ -91,6 +93,27 @@ export class WhatsAppClient implements WhatsAppSender {
       type: 'image',
       image: { id: mediaId, ...(caption ? { caption } : {}) },
     });
+  }
+
+  async downloadMedia(mediaId: string): Promise<{ data: Buffer; mimeType: string }> {
+    const token = this.requireToken();
+    const meta = await this.fetchImpl(`https://graph.facebook.com/${WA_GRAPH_VERSION}/${mediaId}`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+      body: '',
+    });
+    const info = (await meta.json().catch(() => ({}))) as { url?: string; mime_type?: string; error?: { message?: string } };
+    if (!meta.ok || !info.url) {
+      throw new WhatsAppApiError(meta.status, undefined, info.error?.message ?? `HTTP ${meta.status}`);
+    }
+    const file = await this.fetchImpl(info.url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+      body: '',
+    });
+    if (!file.ok) throw new WhatsAppApiError(file.status, undefined, `HTTP ${file.status} al descargar el archivo`);
+    const bytes = await (file as unknown as { arrayBuffer(): Promise<ArrayBuffer> }).arrayBuffer();
+    return { data: Buffer.from(bytes), mimeType: info.mime_type ?? 'application/octet-stream' };
   }
 
   private requireToken(): string {
