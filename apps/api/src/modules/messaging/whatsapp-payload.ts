@@ -9,6 +9,8 @@ export interface InboundWhatsAppMessage {
   fromWaId: string;
   messageType: string;
   bodyText: string | null;
+  /** Reply id when the user taps an interactive button or list option. */
+  interactiveId?: string | null;
   /** Meta media id for image messages (download with the system token). */
   mediaId: string | null;
   mediaMime: string | null;
@@ -17,6 +19,20 @@ export interface InboundWhatsAppMessage {
 
 type Json = Record<string, unknown>;
 const isObj = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+function extractInteractive(message: Json): { id: string | null; title: string | null } {
+  const inter = message['interactive'];
+  if (!isObj(inter)) return { id: null, title: null };
+  const reply = isObj(inter['button_reply'])
+    ? inter['button_reply']
+    : isObj(inter['list_reply'])
+      ? inter['list_reply']
+      : null;
+  if (!reply) return { id: null, title: null };
+  const id = typeof reply['id'] === 'string' ? reply['id'].slice(0, 256) : null;
+  const title = typeof reply['title'] === 'string' ? reply['title'].slice(0, 256) : null;
+  return { id, title };
+}
 
 export function extractInboundMessages(payload: unknown): InboundWhatsAppMessage[] {
   if (!isObj(payload) || payload['object'] !== 'whatsapp_business_account') return [];
@@ -37,14 +53,18 @@ export function extractInboundMessages(payload: unknown): InboundWhatsAppMessage
         const ts = Number(message['timestamp']);
         if (typeof id !== 'string' || typeof from !== 'string' || typeof type !== 'string') continue;
         if (!Number.isFinite(ts)) continue;
+        const interactive = type === 'interactive' ? extractInteractive(message) : { id: null, title: null };
+        const bodyText =
+          type === 'text' && isObj(message['text']) && typeof message['text']['body'] === 'string'
+            ? (message['text']['body'] as string).slice(0, 4096)
+            : interactive.title;
         out.push({
           phoneNumberId,
           waMessageId: id,
           fromWaId: from,
           messageType: type,
-          bodyText: type === 'text' && isObj(message['text']) && typeof message['text']['body'] === 'string'
-            ? (message['text']['body'] as string).slice(0, 4096)
-            : null,
+          bodyText,
+          ...(interactive.id ? { interactiveId: interactive.id } : {}),
           mediaId: type === 'image' && isObj(message['image']) && typeof message['image']['id'] === 'string'
             ? (message['image']['id'] as string)
             : null,

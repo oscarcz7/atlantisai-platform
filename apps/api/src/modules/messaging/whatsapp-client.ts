@@ -19,6 +19,25 @@ export interface WhatsAppImageMessage {
   caption?: string;
 }
 
+export interface WhatsAppInteractiveButtonsMessage {
+  phoneNumberId: string;
+  to: string;
+  body: string;
+  /** Up to 3 reply buttons (WhatsApp Cloud API limit; titles max 20 chars). */
+  buttons: Array<{ id: string; title: string }>;
+}
+
+export interface WhatsAppInteractiveListMessage {
+  phoneNumberId: string;
+  to: string;
+  body: string;
+  buttonText: string;
+  sections: Array<{
+    title: string;
+    rows: Array<{ id: string; title: string; description?: string }>;
+  }>;
+}
+
 export interface WhatsAppSender {
   /** Returns Meta's message id (wamid) for the outbound message. */
   sendText(message: WhatsAppTextMessage): Promise<string>;
@@ -27,6 +46,10 @@ export interface WhatsAppSender {
   sendImage(message: WhatsAppImageMessage): Promise<string>;
   /** Downloads an inbound media file (image) by its Meta id. */
   downloadMedia(mediaId: string): Promise<{ data: Buffer; mimeType: string }>;
+  /** Sends a free-form interactive reply-buttons message inside the 24h customer service window. */
+  sendInteractiveButtons?(message: WhatsAppInteractiveButtonsMessage): Promise<string>;
+  /** Sends a free-form interactive list message inside the 24h customer service window. */
+  sendInteractiveList?(message: WhatsAppInteractiveListMessage): Promise<string>;
 }
 
 export class WhatsAppApiError extends Error {
@@ -92,6 +115,47 @@ export class WhatsAppClient implements WhatsAppSender {
       to,
       type: 'image',
       image: { id: mediaId, ...(caption ? { caption } : {}) },
+    });
+  }
+
+  async sendInteractiveButtons({ phoneNumberId, to, body, buttons }: WhatsAppInteractiveButtonsMessage): Promise<string> {
+    return this.postMessage(phoneNumberId, {
+      messaging_product: 'whatsapp',
+      to,
+      type: 'interactive',
+      interactive: {
+        type: 'button',
+        body: { text: body.slice(0, 1024) },
+        action: {
+          buttons: buttons.slice(0, 3).map((b) => ({
+            type: 'reply',
+            reply: { id: b.id.slice(0, 256), title: b.title.slice(0, 20) },
+          })),
+        },
+      },
+    });
+  }
+
+  async sendInteractiveList({ phoneNumberId, to, body, buttonText, sections }: WhatsAppInteractiveListMessage): Promise<string> {
+    return this.postMessage(phoneNumberId, {
+      messaging_product: 'whatsapp',
+      to,
+      type: 'interactive',
+      interactive: {
+        type: 'list',
+        body: { text: body.slice(0, 1024) },
+        action: {
+          button: buttonText.slice(0, 20),
+          sections: sections.slice(0, 10).map((s) => ({
+            title: s.title.slice(0, 24),
+            rows: s.rows.slice(0, 10).map((r) => ({
+              id: r.id.slice(0, 200),
+              title: r.title.slice(0, 24),
+              ...(r.description ? { description: r.description.slice(0, 72) } : {}),
+            })),
+          })),
+        },
+      },
     });
   }
 

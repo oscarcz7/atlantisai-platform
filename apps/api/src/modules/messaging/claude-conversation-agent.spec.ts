@@ -24,19 +24,37 @@ function fakeClient(content: unknown[]) {
 }
 
 describe('ClaudeConversationAgent.reply', () => {
-  it('sends the resident text with the system prompt, model and reply cap', async () => {
+  it('sends the resident text with prompt-cached system blocks, model and reply cap', async () => {
     const { client, calls } = fakeClient([{ type: 'text', text: 'Hola, ¿en qué te ayudo?' }]);
     const agent = new ClaudeConversationAgent(client);
 
-    const reply = await agent.reply({ tenantId: 't1', fromWaId: '593978770599', text: 'Hola' });
+    const reply = await agent.reply({
+      tenantId: 't1',
+      fromWaId: '593978770599',
+      text: 'Hola',
+      staticContext: 'Edificio NOAH\nÁreas: GYM (Gimnasio)',
+      dynamicContext: 'Residente: Carlos (Dpto 402)',
+    });
 
     expect(reply).toBe('Hola, ¿en qué te ayudo?');
     expect(calls[0]).toMatchObject({
       model: DEFAULT_AGENT_MODEL,
-      max_tokens: 600,
-      system: expect.stringContaining(AGENT_SYSTEM_PROMPT),
+      max_tokens: 550,
+      system: [
+        {
+          type: 'text',
+          text: expect.stringContaining(AGENT_SYSTEM_PROMPT),
+          cache_control: { type: 'ephemeral' },
+        },
+        {
+          type: 'text',
+          text: expect.stringContaining('Residente: Carlos (Dpto 402)'),
+        },
+      ],
       messages: [{ role: 'user', content: 'Hola' }],
     });
+    const firstCall = calls[0] as { system: Array<{ text: string }> };
+    expect(firstCall.system[0]!.text).toContain('Edificio NOAH');
   });
 
   it('joins text blocks and ignores non-text blocks', async () => {
@@ -56,9 +74,9 @@ describe('ClaudeConversationAgent.reply', () => {
     );
   });
 
-  it('tells the model it has no access to building data', () => {
-    expect(AGENT_SYSTEM_PROMPT).toMatch(/no tienes acceso/i);
+  it('instructs the model never to invent building data and to use warm WhatsApp tone', () => {
     expect(AGENT_SYSTEM_PROMPT).toMatch(/nunca inventes/i);
+    expect(AGENT_SYSTEM_PROMPT).toMatch(/cálido|cercano/i);
   });
 });
 

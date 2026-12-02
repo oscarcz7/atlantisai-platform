@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import PgBoss from 'pg-boss';
 import {
+  type EnqueueOptions,
   type JobHandler,
   type JobPayload,
   type JobQueue,
@@ -45,11 +46,14 @@ export class PgBossJobQueue implements JobQueue, OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async enqueue<T extends JobPayload>(queueName: string, payload: T): Promise<string | null> {
+  async enqueue<T extends JobPayload>(queueName: string, payload: T, options?: EnqueueOptions): Promise<string | null> {
     if (!this.boss) {
       return null;
     }
     await this.boss.createQueue(queueName);
+    if (options?.startAfter && options.startAfter > 0) {
+      return this.boss.send(queueName, payload, { startAfter: options.startAfter });
+    }
     return this.boss.send(queueName, payload);
   }
 

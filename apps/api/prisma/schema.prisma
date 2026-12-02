@@ -153,6 +153,8 @@ model Tenant {
   gatewayCommands GatewayCommand[]
   accessEvents    AccessEvent[]
   waMessages      WaMessage[]
+  waConversationStates WaConversationState[]
+  manualChunks    TenantManualChunk[]
 
   @@map("tenants")
 }
@@ -812,6 +814,7 @@ model WaMessage {
   messageType      String   @map("message_type")
   mediaId          String?   @map("media_id")
   mediaMime        String?   @map("media_mime")
+  interactiveId    String?   @map("interactive_id")
   bodyText         String?  @map("body_text")
   messageTimestamp DateTime @map("message_timestamp") @db.Timestamptz
   receivedAt       DateTime @default(now()) @map("received_at") @db.Timestamptz
@@ -834,4 +837,38 @@ model PaymentProofFile {
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz
 
   @@map("payment_proof_files")
+}
+
+/// Persistent per-resident WhatsApp conversation state (pending confirmation actions & human handoff). Forced RLS.
+model WaConversationState {
+  id                String    @id @db.Uuid
+  tenantId          String    @map("tenant_id") @db.Uuid
+  waId              String    @map("wa_id")
+  pendingAction     Json?     @map("pending_action")
+  pendingExpiresAt  DateTime? @map("pending_expires_at") @db.Timestamptz
+  handoffUntil      DateTime? @map("handoff_until") @db.Timestamptz
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, waId])
+  @@index([tenantId])
+  @@map("wa_conversation_states")
+}
+
+/// Building manual & bylaws chunks for zero-cost PostgreSQL Spanish full-text RAG. Forced RLS.
+model TenantManualChunk {
+  id           String   @id @db.Uuid
+  tenantId     String   @map("tenant_id") @db.Uuid
+  documentName String   @map("document_name")
+  sectionTitle String   @map("section_title")
+  chunkIndex   Int      @map("chunk_index")
+  content      String
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, documentName, chunkIndex])
+  @@index([tenantId])
+  @@map("tenant_manual_chunks")
 }

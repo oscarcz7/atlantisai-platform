@@ -2,7 +2,7 @@ import { DomainError, type TenantContext } from '@noah/domain';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import type { AccessService } from '../access/access.service.js';
 import type { ReservationsService } from '../reservations/reservations.service.js';
-import type { ConversationTools, ToolDefinition } from './conversation-agent.js';
+import type { ConversationTools, DirectOutboundMessage, InteractiveButtonOption, ToolDefinition } from './conversation-agent.js';
 import type { WhatsAppSender } from './whatsapp-client.js';
 
 /** Ecuador has no DST; the building's timezone is fixed at UTC-5 for the PoC. */
@@ -216,6 +216,10 @@ export function formatBankAccounts(accounts: unknown): string {
   return `Cuentas del edificio: ${lines.filter(Boolean).join(' | ')}.`;
 }
 
+function formatTime(date: Date): string {
+  return new Intl.DateTimeFormat('es-EC', { timeZone: 'America/Guayaquil', hour: '2-digit', minute: '2-digit', hour12: false }).format(date);
+}
+
 /** "miércoles 2 de diciembre, 18:00 a 19:00" in Ecuador time. */
 function formatWhen(startsAt: string, endsAt: string): string {
   const day = new Intl.DateTimeFormat('es-EC', { timeZone: 'America/Guayaquil', weekday: 'long', day: 'numeric', month: 'long' });
@@ -235,6 +239,9 @@ function formatSlot(slot: SlotInput, amenityName: string): string {
 export function createReservationTools(deps: ReservationToolDeps, resident: Resident, turnId: string): ConversationTools {
   const now = () => (deps.now ? deps.now() : new Date());
   const ctx: TenantContext = { tenantId: resident.tenantId, actorType: 'PERSON', actorId: resident.personId, channel: 'WHATSAPP' };
+  const firstName = resident.fullName.trim().split(/\s+/)[0] || '';
+  let directOutbound: DirectOutboundMessage | null = null;
+  let replyButtons: InteractiveButtonOption[] | null = null;
 
   async function findAmenity(code: string): Promise<{ id: string; name: string } | null> {
     return deps.prisma.withTenant(ctx, async (tx) => {
@@ -309,7 +316,7 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
       if (pending.proposedInTurn === turnId) {
         return 'La propuesta fue en este mismo mensaje. Pide al residente que confirme en su siguiente mensaje.';
       }
-      let created: { id: string; status: string };
+      let created: { id: string; status: string; holdExpiresAt: Date | null };
       try {
         created = await deps.reservations.create(ctx, {
           unitId: resident.unitId,
@@ -331,7 +338,17 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
       deps.pending.clear(resident.tenantId, resident.waId);
 
       if (created.status !== 'CONFIRMED') {
-        return 'La reserva quedó pendiente de pago y no se confirmó. Informa al residente que administración le indicará cómo pagar.';
+        // Pending payment (ADR-0008 off): tell the resident what to pay, where, and by when.
+        const tenant = await deps.prisma.tenant.findUnique({
+          where: { id: resident.tenantId },
+          select: { bankAccounts: true },
+        });
+        const deadline = created.holdExpiresAt ? ` Plazo: ${formatTime(created.holdExpiresAt)} (hora de Ecuador).` : '';
+        return (
+          `Reserva pendiente de pago: ${pending.amenityName}, ${formatWhen(pending.startsAt, pending.endsAt)}. ` +
+          `Debes pagar ${usd(pending.totalCents)}. ${formatBankAccounts(tenant?.bankAccounts)}${deadline} ` +
+          'Envía aquí la foto del comprobante para registrarlo.'
+        );
       }
       const when = formatWhen(pending.startsAt, pending.endsAt);
       const note = await paymentNote(pending.totalCents);
@@ -343,12 +360,16 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
         const base64 = ticket.qrDataUrl.split(',')[1];
         if (!base64) throw new Error('el ticket no trae imagen QR');
         const mediaId = await deps.sender.uploadImage(resident.phoneNumberId, Buffer.from(base64, 'base64'));
-        await deps.sender.sendImage({
+        const greeting = firstName ? `¡Listo, ${firstName}! ` : '¡Listo! ';
+        const caption = `${greeting}Reserva confirmada: ${pending.amenityName}, ${when}. Presenta este código QR en el lector del área.${note}`;
+        const imageId = await deps.sender.sendImage({
           phoneNumberId: resident.phoneNumberId,
           to: resident.waId,
           mediaId,
-          caption: `Reserva confirmada: ${pending.amenityName}, ${when}. Presenta este código QR en el lector del área.`,
+          caption,
         });
+        // Consolidate into 1 Meta message when preempt() handled the confirmation.
+        directOutbound = { id: imageId, messageType: 'image', bodyText: caption };
         return `Reserva confirmada: ${pending.amenityName}, ${when}. El pase QR fue enviado por WhatsApp.${note}`;
       } catch (err) {
         console.warn(JSON.stringify({ event: 'wa.qr_fallback', reason: err instanceof Error ? err.name : 'unknown' }));
@@ -539,6 +560,18 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
     return null;
   }
 
-  return { definitions: RESERVATION_TOOL_DEFINITIONS, run, preempt };
+  function consumeDirectOutbound(): DirectOutboundMessage | null {
+    const out = directOutbound;
+    directOutbound = null;
+    return out;
+  }
+
+  function consumeReplyButtons(): InteractiveButtonOption[] | null {
+    const btns = replyButtons;
+    replyButtons = null;
+    return btns;
+  }
+
+  return { definitions: RESERVATION_TOOL_DEFINITIONS, run, preempt, consumeDirectOutbound, consumeReplyButtons };
 }
 

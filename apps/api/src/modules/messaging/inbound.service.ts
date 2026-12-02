@@ -55,21 +55,38 @@ export class InboundService {
       const created = await this.prisma.withTenant(ctx, async (tx) => {
         const values = list.map((m) => Prisma.sql`(
           ${generateUuidV7(now.getTime())}::uuid, ${tenant.id}::uuid, ${m.waMessageId}, ${m.fromWaId},
-          ${m.messageType}, ${m.bodyText}, ${m.messageTimestamp}, ${m.mediaId}, ${m.mediaMime}
+          ${m.messageType}, ${m.bodyText}, ${m.messageTimestamp}, ${m.mediaId}, ${m.mediaMime}, ${m.interactiveId ?? null}
         )`);
         return tx.$queryRaw<Array<{ wa_message_id: string }>>`
-          INSERT INTO wa_messages (id, tenant_id, wa_message_id, from_wa_id, message_type, body_text, message_timestamp, media_id, media_mime)
+          INSERT INTO wa_messages (id, tenant_id, wa_message_id, from_wa_id, message_type, body_text, message_timestamp, media_id, media_mime, interactive_id)
           VALUES ${Prisma.join(values)}
           ON CONFLICT (tenant_id, wa_message_id) DO NOTHING
           RETURNING wa_message_id`;
       });
       result.stored += created.length;
+      const debounceSec = this.debounceSeconds();
       for (const row of created) {
-        await this.queue.enqueue(WA_INBOUND_QUEUE, { tenantId: tenant.id, waMessageId: row.wa_message_id });
+        await this.queue.enqueue(
+          WA_INBOUND_QUEUE,
+          { tenantId: tenant.id, waMessageId: row.wa_message_id },
+          debounceSec > 0 ? { startAfter: debounceSec } : undefined,
+        );
       }
     }
 
     this.logger.log(JSON.stringify({ event: 'wa.inbound', ...result }));
     return result;
+  }
+
+  /**
+   * Short delay before processing inbound WhatsApp messages so rapid multi-bubble bursts
+   * ("Hola" + "quiero el gym" + "mañana a las 6") are coalesced into 1 LLM call and 1 Meta reply.
+   */
+  private debounceSeconds(): number {
+    if (process.env['NODE_ENV'] === 'test') return 0;
+    const raw = process.env['WA_DEBOUNCE_SECONDS'];
+    if (raw === undefined || raw === '') return 3;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 3;
   }
 }
