@@ -429,3 +429,36 @@ describe('evaluateReservation — Manual cases & R01–R10 / C01–C04', () => {
     expect(r2).toEqual({ overtimeMinutes: 90, billedHours: 2, feeCents: 300 });
   });
 });
+
+describe('evaluateReservation — ADR-0008 confirmWithCleaningCharge', () => {
+  const combo = {
+    amenities: [AMENITIES.BBQ, AMENITIES.LOUNGE],
+    request: {
+      startsAt: new Date('2026-11-28T13:00:00-05:00'),
+      endsAt: new Date('2026-11-28T19:00:00-05:00'),
+      declaredAttendees: 20,
+    },
+  };
+
+  it('keeps PENDING_PAYMENT by default (flag off)', () => {
+    const res = evaluateReservation(baseInput(combo));
+    expect(res).toMatchObject({ ok: true, totalCents: 5000, initialStatus: 'PENDING_PAYMENT' });
+  });
+
+  it('confirms the reservation with the cleaning charge still listed when the flag is on', () => {
+    const res = evaluateReservation(
+      baseInput({ ...combo, tenant: { ...SETTINGS, confirmWithCleaningCharge: true } }),
+    );
+    expect(res).toMatchObject({ ok: true, totalCents: 5000, initialStatus: 'CONFIRMED' });
+    if (res.ok) expect(res.charges.map((c) => c.type)).toContain('CLEANING');
+  });
+
+  it('does not change areas without cleaning charges', () => {
+    const res = evaluateReservation(
+      baseInput({ tenant: { ...SETTINGS, confirmWithCleaningCharge: true } }),
+    );
+    expect(res).toMatchObject({ ok: true, initialStatus: 'CONFIRMED' });
+    if (res.ok) expect(res.charges.map((c) => c.type)).not.toContain('CLEANING');
+  });
+});
+

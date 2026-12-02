@@ -76,6 +76,8 @@ Si la reserva incluye áreas con `cleaningFeeCents > 0`:
 2. Si no, la suma de tarifas individuales.
 El pago es previo y obligatorio: la reserva nace en `PENDING_PAYMENT`. No es reembolsable (Manual §4).
 
+**Excepción configurable (ADR-0008):** si `tenant_settings.confirm_with_cleaning_charge` es `true`, la reserva nace `CONFIRMED`, emite su QR y el cargo de limpieza se registra en la cuenta de la unidad al confirmar. Valor provisional activo para el edificio `noah` (ver `pending-decisions.md`, P-21).
+
 ### C04 · Parqueadero de visitas
 `exceso = checkOut − checkIn − freeMinutes`. Si `exceso > 0`: `ceil(exceso / 60) × overtimeFeeCentsPerHour` (cada hora o fracción). Se carga a la unidad anfitriona.
 

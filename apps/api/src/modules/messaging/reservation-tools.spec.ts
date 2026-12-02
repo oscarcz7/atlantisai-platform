@@ -18,17 +18,20 @@ const resident: Resident = {
 /** Future date in Ecuador local time, so the "already passed" rule does not fire. */
 const FUTURE_DATE = '2099-01-15';
 
-function fakes(opts: { simulateOk?: boolean; createdStatus?: string; createError?: Error; uploadFails?: boolean; noTicket?: boolean } = {}) {
+function fakes(opts: { simulateOk?: boolean; createdStatus?: string; createError?: Error; uploadFails?: boolean; noTicket?: boolean; totalCents?: number; bankAccounts?: unknown } = {}) {
   const sent: Array<{ caption?: string; mediaId: string }> = [];
   const created: unknown[] = [];
   const amenity = { id: 'a-gym', name: 'Gimnasio' };
   const prisma = {
+    tenant: { findUnique: async () => ({ bankAccounts: opts.bankAccounts ?? null }) },
     withTenant: async (_ctx: unknown, fn: (tx: unknown) => Promise<unknown>) =>
       fn({ amenity: { findFirst: async ({ where }: { where: { code: string } }) => (where.code === 'GYM' ? amenity : null) } }),
   };
   const reservations = {
     simulate: async () =>
-      opts.simulateOk === false ? { ok: false, message: 'Ya está reservado en ese horario.' } : { ok: true },
+      opts.simulateOk === false
+        ? { ok: false, message: 'Ya está reservado en ese horario.' }
+        : { ok: true, totalCents: opts.totalCents ?? 0 },
     create: async (_ctx: unknown, input: unknown) => {
       if (opts.createError) throw opts.createError;
       created.push(input);
@@ -142,7 +145,7 @@ describe('reservation tools', () => {
 
   it('a proposal expires after 15 minutes', async () => {
     const store = new PendingBookingStore();
-    store.set('t1', 'w1', { amenityId: 'a', amenityName: 'A', startsAt: '', endsAt: '', proposedInTurn: 'm1', createdAt: 0 });
+    store.set('t1', 'w1', { amenityId: 'a', amenityName: 'A', startsAt: '', endsAt: '', proposedInTurn: 'm1', createdAt: 0, totalCents: 0 });
     expect(store.get('t1', 'w1', 14 * 60_000)).toBeDefined();
     expect(store.get('t1', 'w1', 16 * 60_000)).toBeUndefined();
   });
@@ -214,4 +217,59 @@ describe('reservation tools', () => {
     expect(out).toMatch(/Reserva confirmada/);
     expect(out).toMatch(/administración te lo hará llegar/);
   });
+
+  it('shows the cleaning cost in the proposal before the yes', async () => {
+    const f = fakes({ totalCents: 3500 });
+    const out = await toolsFor(f, 'm1').run('propose_booking', slot);
+    expect(out).toMatch(/Costo de limpieza: USD 35\.00/);
+    expect(out).toMatch(/cuenta por pagar de tu unidad/);
+  });
+
+  it('confirmation with a cost names the unit account and the building bank accounts', async () => {
+    const f = fakes({
+      totalCents: 3500,
+      bankAccounts: [{ bank: 'Banco Pichincha', accountType: 'Corriente', accountNumber: '2100123456', holder: 'INMOPROVIBAL S.A.' }],
+    });
+    await toolsFor(f, 'm1').run('propose_booking', slot);
+    const out = await toolsFor(f, 'm2').preempt!('sí');
+    expect(out).toMatch(/Se agregó USD 35\.00 a la cuenta de tu unidad/);
+    expect(out).toMatch(/Banco Pichincha/);
+    expect(f.created).toHaveLength(1);
+  });
+
+  it('confirmation without bank accounts says administration will send them', async () => {
+    const f = fakes({ totalCents: 3500 });
+    await toolsFor(f, 'm1').run('propose_booking', slot);
+    const out = await toolsFor(f, 'm2').preempt!('sí');
+    expect(out).toMatch(/Administración te enviará los datos para pagar/);
+  });
+
+  it.each(['confirmado', 'Si, claro', 'sí confirmo', 'claro que sí', 'ok perfecto', 'dale'])(
+    'preempt: "%s" confirms the proposal',
+    async (answer) => {
+      const f = fakes();
+      await toolsFor(f, 'm1').run('propose_booking', slot);
+      const out = await toolsFor(f, 'm2').preempt!(answer);
+      expect(out).toMatch(/Reserva confirmada/);
+      expect(f.created).toHaveLength(1);
+    },
+  );
+
+  it.each(['no, cancela', 'no gracias', 'cancelar'])('preempt: "%s" clears the proposal', async (answer) => {
+    const f = fakes();
+    await toolsFor(f, 'm1').run('propose_booking', slot);
+    const out = await toolsFor(f, 'm2').preempt!(answer);
+    expect(out).toMatch(/no hice ninguna reserva/);
+    expect(f.created).toHaveLength(0);
+  });
+
+  it.each(['a las 7', 'mejor el domingo', 'sí pero a las 7', '¿hay piscina?', 'mañana no'])(
+    'preempt: "%s" is a change or a question and goes to the model',
+    async (answer) => {
+      const f = fakes();
+      await toolsFor(f, 'm1').run('propose_booking', slot);
+      expect(await toolsFor(f, 'm2').preempt!(answer)).toBeNull();
+      expect(f.created).toHaveLength(0);
+    },
+  );
 });

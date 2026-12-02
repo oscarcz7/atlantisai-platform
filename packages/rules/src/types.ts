@@ -6,6 +6,11 @@ export interface RuleTenantSettings {
   readonly extraGuestDeclaredCents: number;
   readonly generalAdvanceHours: number;
   readonly shortNoticeAdvanceMinutes: number;
+  /**
+   * ADR-0008: when true, an area with a cleaning charge is confirmed at once (QR issued) and the
+   * charge is posted to the unit account. When false (default), the reservation waits for payment.
+   */
+  readonly confirmWithCleaningCharge?: boolean;
 }
 
 export interface RuleUnitType {

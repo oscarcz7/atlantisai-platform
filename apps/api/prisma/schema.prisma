@@ -298,6 +298,8 @@ model TenantSettings {
   frequencyWeekStart          String   @default("MONDAY") @map("frequency_week_start")
   /// Day of the billing month (1-31, clamped to the month's last day) on which the monthly fee is due.
   monthlyFeeDueDay            Int      @default(10) @map("monthly_fee_due_day")
+  /// ADR-0008: confirm areas with a cleaning charge at once; the charge is posted to the unit account.
+  confirmWithCleaningCharge   Boolean  @default(false) @map("confirm_with_cleaning_charge")
   cancellationPolicy          Json?    @map("cancellation_policy")
   createdAt                   DateTime @default(now()) @map("created_at") @db.Timestamptz
   updatedAt                   DateTime @updatedAt @map("updated_at") @db.Timestamptz

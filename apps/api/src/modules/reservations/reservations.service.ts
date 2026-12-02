@@ -17,7 +17,7 @@ import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { AccessService } from '../access/access.service.js';
 import { assertAmenitiesInTenant } from '../../common/prisma/tenant-refs.js';
 import { computeArrearsMonths, reservationLedgerRef } from '../billing/arrears.js';
-import { chargeCents, syncExtraGuestCharge } from '../billing/reservation-ledger.js';
+import { chargeCents, ensureCleaningCharge, syncExtraGuestCharge } from '../billing/reservation-ledger.js';
 
 export interface CreateReservationInput {
   unitId: string;
@@ -146,6 +146,7 @@ export class ReservationsService {
         extraGuestDeclaredCents: settings.extraGuestDeclaredCents,
         generalAdvanceHours: settings.generalAdvanceHours,
         shortNoticeAdvanceMinutes: settings.shortNoticeAdvanceMinutes,
+        confirmWithCleaningCharge: settings.confirmWithCleaningCharge,
       },
       person: { id: input.personId },
       unit: {
@@ -322,6 +323,18 @@ export class ReservationsService {
         targetCents: chargeCents(result.charges, 'EXTRA_GUEST'),
         now,
       });
+
+      // ADR-0008: a reservation confirmed with a cleaning charge posts that charge to the unit account
+      // now. Without the flag the cleaning charge is posted when the payment is approved.
+      if (result.initialStatus === 'CONFIRMED') {
+        await ensureCleaningCharge(tx, {
+          tenantId: ctx.tenantId,
+          unitId: input.unitId,
+          reservationId: created.id,
+          cleaningCents: chargeCents(result.charges, 'CLEANING'),
+          now,
+        });
+      }
 
       if (created.status === 'CONFIRMED' && this.accessService) {
         await this.accessService.issueCredentialForReservationInTx(tx, ctx, created.id, now);

@@ -309,7 +309,7 @@ export function evaluateReservation(input: EvaluationInput): EvaluationResult {
     ok: true,
     charges,
     totalCents,
-    initialStatus: hasCleaningCharge ? 'PENDING_PAYMENT' : 'CONFIRMED',
+    initialStatus: hasCleaningCharge && !tenant.confirmWithCleaningCharge ? 'PENDING_PAYMENT' : 'CONFIRMED',
     effectiveRole,
   };
 }

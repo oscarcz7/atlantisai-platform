@@ -28,6 +28,8 @@ interface PendingBooking {
   /** Inbound message id that produced the proposal: confirmation must come in a later message. */
   proposedInTurn: string;
   createdAt: number;
+  /** Cleaning charge in cents, shown before the yes and posted to the unit account on confirmation. */
+  totalCents: number;
 }
 
 /** Per-resident proposals waiting for a yes. In memory on purpose: a restart drops pending proposals. */
@@ -139,6 +141,29 @@ function parseSlot(input: unknown, now: Date): { ok: true; slot: SlotInput; star
   };
 }
 
+function usd(cents: number): string {
+  return `USD ${(cents / 100).toFixed(2)}`;
+}
+
+/** Cost sentence for proposals: the charge is a payable balance of the unit (ADR-0008). */
+function costLine(totalCents: number): string {
+  if (totalCents <= 0) return '';
+  return ` Costo de limpieza: ${usd(totalCents)}, que se agrega como cuenta por pagar de tu unidad.`;
+}
+
+/** Building bank accounts as plain text; the stored shape is free-form JSON. */
+export function formatBankAccounts(accounts: unknown): string {
+  if (!Array.isArray(accounts) || accounts.length === 0) {
+    return 'Administración te enviará los datos para pagar.';
+  }
+  const lines = accounts.map((a) =>
+    Object.values(a as Record<string, unknown>)
+      .filter((v): v is string | number => typeof v === 'string' || typeof v === 'number')
+      .join(' · '),
+  );
+  return `Cuentas del edificio: ${lines.filter(Boolean).join(' | ')}.`;
+}
+
 /** "miércoles 2 de diciembre, 18:00 a 19:00" in Ecuador time. */
 function formatWhen(startsAt: string, endsAt: string): string {
   const day = new Intl.DateTimeFormat('es-EC', { timeZone: 'America/Guayaquil', weekday: 'long', day: 'numeric', month: 'long' });
@@ -169,7 +194,12 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
     });
   }
 
-  async function checkSlot(slot: SlotInput, startsAt: string, endsAt: string, amenityId: string): Promise<string | null> {
+  async function checkSlot(
+    slot: SlotInput,
+    startsAt: string,
+    endsAt: string,
+    amenityId: string,
+  ): Promise<{ problem: string | null; totalCents: number }> {
     const result = await deps.reservations.simulate(ctx, {
       unitId: resident.unitId,
       personId: resident.personId,
@@ -178,8 +208,18 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
       endsAt,
       declaredAttendees: 1,
     }, now());
-    if (!result.ok) return result.message;
-    return null;
+    if (!result.ok) return { problem: result.message, totalCents: 0 };
+    return { problem: null, totalCents: result.totalCents };
+  }
+
+  /** Charge posted to the unit account plus how to pay (building bank accounts). */
+  async function paymentNote(totalCents: number): Promise<string> {
+    if (totalCents <= 0) return '';
+    const tenant = await deps.prisma.tenant.findUnique({
+      where: { id: resident.tenantId },
+      select: { bankAccounts: true },
+    });
+    return ` Se agregó ${usd(totalCents)} a la cuenta de tu unidad. ${formatBankAccounts(tenant?.bankAccounts)}`;
   }
 
   async function run(name: string, input: unknown): Promise<string> {
@@ -188,8 +228,8 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
       if (!parsed.ok) return parsed.message;
       const amenity = await findAmenity(parsed.slot.amenity_code);
       if (!amenity) return `No existe el área ${parsed.slot.amenity_code}.`;
-      const problem = await checkSlot(parsed.slot, parsed.startsAt, parsed.endsAt, amenity.id);
-      return problem ?? `Disponible: ${formatSlot(parsed.slot, amenity.name)}.`;
+      const { problem, totalCents } = await checkSlot(parsed.slot, parsed.startsAt, parsed.endsAt, amenity.id);
+      return problem ?? `Disponible: ${formatSlot(parsed.slot, amenity.name)}.${costLine(totalCents)}`;
     }
 
     if (name === 'propose_booking') {
@@ -197,7 +237,7 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
       if (!parsed.ok) return parsed.message;
       const amenity = await findAmenity(parsed.slot.amenity_code);
       if (!amenity) return `No existe el área ${parsed.slot.amenity_code}.`;
-      const problem = await checkSlot(parsed.slot, parsed.startsAt, parsed.endsAt, amenity.id);
+      const { problem, totalCents } = await checkSlot(parsed.slot, parsed.startsAt, parsed.endsAt, amenity.id);
       if (problem) return problem;
       deps.pending.set(resident.tenantId, resident.waId, {
         amenityId: amenity.id,
@@ -206,8 +246,9 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
         endsAt: parsed.endsAt,
         proposedInTurn: turnId,
         createdAt: Date.now(),
+        totalCents,
       });
-      return `Propuesta lista: ${formatSlot(parsed.slot, amenity.name)}. Pide al residente que responda sí para confirmar. No está reservado todavía.`;
+      return `Propuesta lista: ${formatSlot(parsed.slot, amenity.name)}.${costLine(totalCents)} Pide al residente que responda sí para confirmar. No está reservado todavía.`;
     }
 
     if (name === 'confirm_booking') {
@@ -241,6 +282,7 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
         return 'La reserva quedó pendiente de pago y no se confirmó. Informa al residente que administración le indicará cómo pagar.';
       }
       const when = formatWhen(pending.startsAt, pending.endsAt);
+      const note = await paymentNote(pending.totalCents);
       // The reservation already exists: from here on, failures degrade to text and never fail the job.
       let passUrl: string | undefined;
       try {
@@ -255,20 +297,41 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
           mediaId,
           caption: `Reserva confirmada: ${pending.amenityName}, ${when}. Presenta este código QR en el lector del área.`,
         });
-        return `Reserva confirmada: ${pending.amenityName}, ${when}. El pase QR fue enviado por WhatsApp.`;
+        return `Reserva confirmada: ${pending.amenityName}, ${when}. El pase QR fue enviado por WhatsApp.${note}`;
       } catch (err) {
         console.warn(JSON.stringify({ event: 'wa.qr_fallback', reason: err instanceof Error ? err.name : 'unknown' }));
         return passUrl
-          ? `Reserva confirmada: ${pending.amenityName}, ${when}. No pude enviarte la imagen del QR; abre tu pase aquí: ${passUrl}`
-          : `Reserva confirmada: ${pending.amenityName}, ${when}. No pude enviarte el QR; administración te lo hará llegar.`;
+          ? `Reserva confirmada: ${pending.amenityName}, ${when}. No pude enviarte la imagen del QR; abre tu pase aquí: ${passUrl}.${note}`
+          : `Reserva confirmada: ${pending.amenityName}, ${when}. No pude enviarte el QR; administración te lo hará llegar.${note}`;
       }
     }
 
     return `Herramienta desconocida: ${name}.`;
   }
 
-  const YES = /^(si|s|confirmo|confirmar|ok|dale|claro|acepto|listo|sip|si por favor)$/;
-  const NO = /^(no|cancelar|no gracias|mejor no)$/;
+  /**
+   * Classifies a reply to a pending proposal. Only clear yes/no answers are decided here; anything
+   * that changes the proposal ("a las 7", "mejor el domingo") goes to the model.
+   */
+  function classifyAnswer(text: string): 'yes' | 'no' | null {
+    const words = text
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9 ]/g, ' ')
+      .split(/\s+/)
+      .filter(Boolean);
+    if (words.length === 0) return null;
+    const change = ['hora', 'horas', 'mejor', 'cambio', 'cambia', 'cambiar', 'dia', 'manana', 'pasado', 'a', 'las', 'con', 'para'];
+    if (words.some((w) => /^\d/.test(w)) || words.some((w) => change.includes(w))) return null;
+    const no = ['no', 'cancelar', 'cancela', 'cancelo', 'cancelado', 'anula', 'anular'];
+    if (words.some((w) => no.includes(w))) return 'no';
+    const yes = [
+      'si', 'sip', 'confirmo', 'confirmado', 'confirmada', 'confirmar', 'confirma', 'ok', 'okay', 'dale', 'claro',
+      'acepto', 'listo', 'perfecto', 'correcto', 'exacto', 'reservalo', 'adelante', 'vale', 'obvio',
+    ];
+    return words.some((w) => yes.includes(w)) ? 'yes' : null;
+  }
 
   /**
    * A yes/no to a proposal made in an earlier message is decided here, not by the model: the
@@ -277,13 +340,8 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
   async function preempt(text: string): Promise<string | null> {
     const pending = deps.pending.get(resident.tenantId, resident.waId, Date.now());
     if (!pending || pending.proposedInTurn === turnId) return null;
-    const answer = text
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase()
-      .replace(/[^a-z ]/g, '')
-      .trim();
-    if (YES.test(answer)) {
+    const decision = classifyAnswer(text);
+    if (decision === 'yes') {
       try {
         return await run('confirm_booking', {});
       } catch (err) {
@@ -291,7 +349,7 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
         return 'Tuvimos un problema al confirmar tu reserva. Intenta de nuevo en unos minutos.';
       }
     }
-    if (NO.test(answer)) {
+    if (decision === 'no') {
       deps.pending.clear(resident.tenantId, resident.waId);
       return 'Listo, no hice ninguna reserva.';
     }
