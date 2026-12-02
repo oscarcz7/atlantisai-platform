@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DomainError } from '@noah/domain';
 import { createReservationTools, PendingBookingStore, type Resident } from './reservation-tools.js';
 
 // 1x1 transparent PNG, base64.
@@ -17,7 +18,7 @@ const resident: Resident = {
 /** Future date in Ecuador local time, so the "already passed" rule does not fire. */
 const FUTURE_DATE = '2099-01-15';
 
-function fakes(opts: { simulateOk?: boolean; createdStatus?: string } = {}) {
+function fakes(opts: { simulateOk?: boolean; createdStatus?: string; createError?: Error; uploadFails?: boolean; noTicket?: boolean } = {}) {
   const sent: Array<{ caption?: string; mediaId: string }> = [];
   const created: unknown[] = [];
   const amenity = { id: 'a-gym', name: 'Gimnasio' };
@@ -29,16 +30,23 @@ function fakes(opts: { simulateOk?: boolean; createdStatus?: string } = {}) {
     simulate: async () =>
       opts.simulateOk === false ? { ok: false, message: 'Ya está reservado en ese horario.' } : { ok: true },
     create: async (_ctx: unknown, input: unknown) => {
+      if (opts.createError) throw opts.createError;
       created.push(input);
       return { id: 'r-1', status: opts.createdStatus ?? 'CONFIRMED' };
     },
   };
   const access = {
-    getReservationTicket: async () => ({ qrDataUrl: `data:image/png;base64,${PNG_B64}` }),
+    getReservationTicket: async () => {
+      if (opts.noTicket) throw new Error('ticket no disponible');
+      return { qrDataUrl: `data:image/png;base64,${PNG_B64}`, passUrl: 'https://pases.example/p/abc' };
+    },
   };
   const sender = {
     sendText: async () => 'wamid.T',
-    uploadImage: async () => 'media-9',
+    uploadImage: async () => {
+      if (opts.uploadFails) throw new Error('Meta caído');
+      return 'media-9';
+    },
     sendImage: async (m: { caption?: string; mediaId: string }) => {
       sent.push(m);
       return 'wamid.IMG';
@@ -169,5 +177,41 @@ describe('reservation tools', () => {
     await tools.run('propose_booking', slot);
     expect(await tools.preempt!('sí')).toBeNull();
     expect(f.created).toHaveLength(0);
+  });
+
+  it('a slot taken between proposal and yes reports it and clears the proposal', async () => {
+    const f = fakes({ createError: new DomainError('SLOT_TAKEN', 'Ese horario ya fue reservado.', 409) });
+    await toolsFor(f, 'm1').run('propose_booking', slot);
+    const out = await toolsFor(f, 'm2').preempt!('sí');
+    expect(out).toMatch(/Ese horario ya fue reservado/);
+    expect(f.pending.get('t1', resident.waId)).toBeUndefined();
+    expect(f.sent).toHaveLength(0);
+  });
+
+  it('an unexpected error during yes gets a friendly reply and keeps the proposal for a retry', async () => {
+    const f = fakes({ createError: new Error('db caída') });
+    await toolsFor(f, 'm1').run('propose_booking', slot);
+    const out = await toolsFor(f, 'm2').preempt!('sí');
+    expect(out).toMatch(/Tuvimos un problema/);
+    expect(JSON.stringify(out)).not.toMatch(/db caída/);
+  });
+
+  it('if the QR image fails, the reservation stands and the resident gets the pass link as text', async () => {
+    const f = fakes({ uploadFails: true });
+    await toolsFor(f, 'm1').run('propose_booking', slot);
+    const out = await toolsFor(f, 'm2').preempt!('sí');
+    expect(f.created).toHaveLength(1);
+    expect(out).toMatch(/Reserva confirmada/);
+    expect(out).toMatch(/https:\/\/pases\.example\/p\/abc/);
+    expect(f.sent).toHaveLength(0);
+  });
+
+  it('if the ticket cannot be built, the reservation still stands with an admin-follow-up message', async () => {
+    const f = fakes({ noTicket: true });
+    await toolsFor(f, 'm1').run('propose_booking', slot);
+    const out = await toolsFor(f, 'm2').preempt!('sí');
+    expect(f.created).toHaveLength(1);
+    expect(out).toMatch(/Reserva confirmada/);
+    expect(out).toMatch(/administración te lo hará llegar/);
   });
 });

@@ -37,6 +37,26 @@ export function todayInEcuador(now: Date = new Date()): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Guayaquil', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
 }
 
+/**
+ * Anthropic needs alternating roles starting with "user". Consecutive messages of the same role
+ * are merged, leading assistant turns are dropped, and the current message always comes last.
+ */
+export function buildMessages(
+  history: Array<{ role: 'user' | 'assistant'; text: string }>,
+  current: string,
+): Anthropic.MessageParam[] {
+  const merged: Array<{ role: 'user' | 'assistant'; text: string }> = [];
+  for (const item of [...history, { role: 'user' as const, text: current }]) {
+    const text = item.text.trim();
+    if (!text) continue;
+    const last = merged[merged.length - 1];
+    if (last && last.role === item.role) last.text += `\n${text}`;
+    else merged.push({ role: item.role, text });
+  }
+  while (merged.length && merged[0]!.role === 'assistant') merged.shift();
+  return merged.map((m) => ({ role: m.role, content: m.text }));
+}
+
 function textOf(content: Anthropic.ContentBlock[]): string {
   return content
     .flatMap((block) => (block.type === 'text' ? [block.text] : []))
@@ -51,7 +71,7 @@ export class ClaudeConversationAgent implements ConversationAgent {
   ) {}
 
   async reply(turn: ConversationTurn): Promise<string> {
-    const messages: Anthropic.MessageParam[] = [{ role: 'user', content: turn.text }];
+    const messages = buildMessages(turn.history ?? [], turn.text);
     const tools = turn.tools;
 
     for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {

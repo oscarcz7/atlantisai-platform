@@ -1,4 +1,4 @@
-import type { TenantContext } from '@noah/domain';
+import { DomainError, type TenantContext } from '@noah/domain';
 import { PrismaService } from '../../common/prisma/prisma.service.js';
 import type { AccessService } from '../access/access.service.js';
 import type { ReservationsService } from '../reservations/reservations.service.js';
@@ -216,31 +216,52 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
       if (pending.proposedInTurn === turnId) {
         return 'La propuesta fue en este mismo mensaje. Pide al residente que confirme en su siguiente mensaje.';
       }
-      const created = await deps.reservations.create(ctx, {
-        unitId: resident.unitId,
-        personId: resident.personId,
-        amenityIds: [pending.amenityId],
-        startsAt: pending.startsAt,
-        endsAt: pending.endsAt,
-        declaredAttendees: 1,
-        idempotencyKey: `wa-confirm-${turnId}`,
-      }, now());
+      let created: { id: string; status: string };
+      try {
+        created = await deps.reservations.create(ctx, {
+          unitId: resident.unitId,
+          personId: resident.personId,
+          amenityIds: [pending.amenityId],
+          startsAt: pending.startsAt,
+          endsAt: pending.endsAt,
+          declaredAttendees: 1,
+          idempotencyKey: `wa-confirm-${turnId}`,
+        }, now());
+      } catch (err) {
+        // The proposal is spent either way; a rejected slot must be reported, not retried blindly.
+        deps.pending.clear(resident.tenantId, resident.waId);
+        if (err instanceof DomainError) {
+          return `No se pudo confirmar la reserva: ${err.message} Ofrece otro horario si el residente quiere.`;
+        }
+        throw err;
+      }
       deps.pending.clear(resident.tenantId, resident.waId);
 
       if (created.status !== 'CONFIRMED') {
         return 'La reserva quedó pendiente de pago y no se confirmó. Informa al residente que administración le indicará cómo pagar.';
       }
-      const ticket = await deps.access.getReservationTicket(ctx, created.id);
-      const base64 = ticket.qrDataUrl.split(',')[1];
-      if (!base64) throw new Error('el ticket no trae imagen QR');
-      const mediaId = await deps.sender.uploadImage(resident.phoneNumberId, Buffer.from(base64, 'base64'));
-      await deps.sender.sendImage({
-        phoneNumberId: resident.phoneNumberId,
-        to: resident.waId,
-        mediaId,
-        caption: `Reserva confirmada: ${pending.amenityName}, ${formatWhen(pending.startsAt, pending.endsAt)}. Presenta este código QR en el lector del área.`,
-      });
-      return `Reserva confirmada: ${pending.amenityName}. El pase QR fue enviado por WhatsApp.`;
+      const when = formatWhen(pending.startsAt, pending.endsAt);
+      // The reservation already exists: from here on, failures degrade to text and never fail the job.
+      let passUrl: string | undefined;
+      try {
+        const ticket = await deps.access.getReservationTicket(ctx, created.id);
+        passUrl = ticket.passUrl;
+        const base64 = ticket.qrDataUrl.split(',')[1];
+        if (!base64) throw new Error('el ticket no trae imagen QR');
+        const mediaId = await deps.sender.uploadImage(resident.phoneNumberId, Buffer.from(base64, 'base64'));
+        await deps.sender.sendImage({
+          phoneNumberId: resident.phoneNumberId,
+          to: resident.waId,
+          mediaId,
+          caption: `Reserva confirmada: ${pending.amenityName}, ${when}. Presenta este código QR en el lector del área.`,
+        });
+        return `Reserva confirmada: ${pending.amenityName}, ${when}. El pase QR fue enviado por WhatsApp.`;
+      } catch (err) {
+        console.warn(JSON.stringify({ event: 'wa.qr_fallback', reason: err instanceof Error ? err.name : 'unknown' }));
+        return passUrl
+          ? `Reserva confirmada: ${pending.amenityName}, ${when}. No pude enviarte la imagen del QR; abre tu pase aquí: ${passUrl}`
+          : `Reserva confirmada: ${pending.amenityName}, ${when}. No pude enviarte el QR; administración te lo hará llegar.`;
+      }
     }
 
     return `Herramienta desconocida: ${name}.`;
@@ -262,7 +283,14 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
       .toLowerCase()
       .replace(/[^a-z ]/g, '')
       .trim();
-    if (YES.test(answer)) return run('confirm_booking', {});
+    if (YES.test(answer)) {
+      try {
+        return await run('confirm_booking', {});
+      } catch (err) {
+        console.warn(JSON.stringify({ event: 'wa.confirm_failed', reason: err instanceof Error ? err.name : 'unknown' }));
+        return 'Tuvimos un problema al confirmar tu reserva. Intenta de nuevo en unos minutos.';
+      }
+    }
     if (NO.test(answer)) {
       deps.pending.clear(resident.tenantId, resident.waId);
       return 'Listo, no hice ninguna reserva.';

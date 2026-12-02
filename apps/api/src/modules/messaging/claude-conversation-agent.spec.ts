@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildMessages,
   AGENT_SYSTEM_PROMPT,
   ClaudeConversationAgent,
   DEFAULT_AGENT_MODEL,
@@ -129,3 +130,27 @@ describe('ClaudeConversationAgent tool loop', () => {
     expect(JSON.stringify(sentToModel)).toMatch(/is_error":true/);
   });
 });
+
+describe('buildMessages (conversation history)', () => {
+  it('keeps the current message last and merges consecutive turns of the same role', () => {
+    const msgs = buildMessages(
+      [
+        { role: 'user', text: 'Quiero reservar el gym' },
+        { role: 'user', text: 'mañana' },
+        { role: 'assistant', text: '¿A qué hora?' },
+      ],
+      'a las 7',
+    );
+    expect(msgs).toEqual([
+      { role: 'user', content: 'Quiero reservar el gym\nmañana' },
+      { role: 'assistant', content: '¿A qué hora?' },
+      { role: 'user', content: 'a las 7' },
+    ]);
+  });
+
+  it('drops leading assistant turns so the conversation starts with the user', () => {
+    const msgs = buildMessages([{ role: 'assistant', text: 'Hola' }], 'sí');
+    expect(msgs).toEqual([{ role: 'user', content: 'sí' }]);
+  });
+});
+

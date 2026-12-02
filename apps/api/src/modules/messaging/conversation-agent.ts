@@ -17,6 +17,11 @@ export interface ConversationTools {
   preempt?(text: string): Promise<string | null>;
 }
 
+export interface ConversationHistoryItem {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
 export interface ConversationTurn {
   tenantId: string;
   /** Resident's wa_id. Used to identify the person; never logged. */
@@ -24,6 +29,8 @@ export interface ConversationTurn {
   text: string;
   /** Present when the resident is identified and may book; absent for anonymous contacts. */
   tools?: ConversationTools;
+  /** Recent messages of this resident, oldest first, so follow-ups ("a las 7") have context. */
+  history?: ConversationHistoryItem[];
 }
 
 /**

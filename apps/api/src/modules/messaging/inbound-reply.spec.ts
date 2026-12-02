@@ -64,7 +64,8 @@ function fakePrisma(
 ) {
   const executed: Array<{ sql: string; values: unknown[] }> = [];
   const tx = {
-    $queryRaw: async () => (row ? [row] : []),
+    $queryRaw: async (strings: TemplateStringsArray) =>
+      strings.join('').includes('received_at') ? [] : row ? [row] : [],
     $executeRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
       executed.push({ sql: strings.join('?'), values });
       return 1;

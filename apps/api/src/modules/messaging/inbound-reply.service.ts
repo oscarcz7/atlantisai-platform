@@ -4,7 +4,7 @@ import { PrismaService } from '../../common/prisma/prisma.service.js';
 import { JOB_QUEUE_TOKEN, type JobQueue } from '../../common/queue/job-queue.interface.js';
 import { AccessService } from '../access/access.service.js';
 import { ReservationsService } from '../reservations/reservations.service.js';
-import { CONVERSATION_AGENT, type ConversationAgent } from './conversation-agent.js';
+import { CONVERSATION_AGENT, type ConversationAgent, type ConversationHistoryItem } from './conversation-agent.js';
 import { WA_INBOUND_QUEUE } from './inbound.service.js';
 import { createReservationTools, PendingBookingStore, type Resident } from './reservation-tools.js';
 import { WHATSAPP_SENDER, type WhatsAppSender } from './whatsapp-client.js';
@@ -104,12 +104,29 @@ export class InboundReplyService implements OnApplicationBootstrap {
     );
     const direct = await tools.preempt?.(inbound.body_text);
     if (direct) return direct;
+    const history = await this.loadHistory(job.tenantId, inbound.from_wa_id, job.waMessageId);
     return this.agent.reply({
       tenantId: job.tenantId,
       fromWaId: inbound.from_wa_id,
       text: inbound.body_text,
       tools,
+      history,
     });
+  }
+
+  /** Last messages of this conversation (both directions) from the past 30 minutes, oldest first. */
+  private async loadHistory(tenantId: string, waId: string, currentWaMessageId: string): Promise<ConversationHistoryItem[]> {
+    const ctx: TenantContext = { tenantId, actorType: 'PERSON', actorId: 'whatsapp', channel: 'WHATSAPP' };
+    const rows = await this.prisma.withTenant(ctx, (tx) =>
+      tx.$queryRaw<Array<{ direction: string; body_text: string }>>`
+        SELECT direction, body_text FROM wa_messages
+        WHERE from_wa_id = ${waId} AND wa_message_id <> ${currentWaMessageId}
+          AND body_text IS NOT NULL AND received_at > now() - interval '30 minutes'
+        ORDER BY received_at DESC LIMIT 10`,
+    );
+    return rows
+      .reverse()
+      .map((r) => ({ role: r.direction === 'INBOUND' ? ('user' as const) : ('assistant' as const), text: r.body_text }));
   }
 
   /** Looks the sender up by phone (stored as E.164 with "+") within the building; null if not a resident. */
