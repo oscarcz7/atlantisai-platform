@@ -19,6 +19,9 @@
 | Agente de conversación (`ConversationAgent`, `claude-conversation-agent.ts`) | Implementado con Claude (`WA_AGENT_MODEL`, por defecto `claude-sonnet-5-5`), **sin herramientas todavía**: no tiene acceso a cuentas, pagos ni reservas, y lo dice al residente. Sin `ANTHROPIC_API_KEY` usa `PlaceholderConversationAgent` |
 | Reservas por WhatsApp (`reservation-tools.ts`): consulta de disponibilidad, propuesta, confirmación y envío del QR | Implementado para PoC: solo residentes con unidad activa, duración de 30 a 240 minutos en múltiplos de 30, zona horaria fija UTC-5. La confirmación "sí"/"no" se resuelve en código, no en el modelo. La propuesta pendiente vive en memoria (se pierde al reiniciar) |
 | Identificación de persona por `wa_id` | Implementado: `persons.wa_phone` con `+` dentro del edificio |
+| Bot: listar reservas próximas, cancelar (con sí/no y política de anticipación) y reenviar el pase QR (`list_my_reservations`, `propose_cancellation`, `resend_pass`) | Implementado; solo sobre reservas del propio residente |
+| Bot: comprobante de pago por WhatsApp (`submit_payment_proof`) | **Pendiente**: requiere descargar la imagen desde Meta y crear el comprobante |
+| Fin de ocupación: revoca QR y cancela reservas futuras de la unidad (al borrar la ocupación y por barrido cada 15 min) | Implementado (ADR pendiente; ver `business-rules.md`, "Ocupaciones y permisos") |
 | Conversaciones multi-turno persistentes | Pendiente |
 | Orquestador y herramientas del agente (`ai/`) | Pendiente |
 | `wa-outbound` (límite de velocidad, reintentos, plantillas) | Pendiente |

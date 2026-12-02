@@ -18,16 +18,29 @@ const resident: Resident = {
 /** Future date in Ecuador local time, so the "already passed" rule does not fire. */
 const FUTURE_DATE = '2099-01-15';
 
-function fakes(opts: { simulateOk?: boolean; createdStatus?: string; createError?: Error; uploadFails?: boolean; noTicket?: boolean; totalCents?: number; bankAccounts?: unknown } = {}) {
+function fakes(opts: { simulateOk?: boolean; createdStatus?: string; createError?: Error; uploadFails?: boolean; noTicket?: boolean; totalCents?: number; bankAccounts?: unknown; upcoming?: unknown[]; owned?: unknown | null; policy?: unknown; cancelError?: Error } = {}) {
+  const cancelled: string[] = [];
   const sent: Array<{ caption?: string; mediaId: string }> = [];
   const created: unknown[] = [];
   const amenity = { id: 'a-gym', name: 'Gimnasio' };
   const prisma = {
     tenant: { findUnique: async () => ({ bankAccounts: opts.bankAccounts ?? null }) },
+    tenantSettings: { findUnique: async () => ({ cancellationPolicy: opts.policy ?? null }) },
     withTenant: async (_ctx: unknown, fn: (tx: unknown) => Promise<unknown>) =>
-      fn({ amenity: { findFirst: async ({ where }: { where: { code: string } }) => (where.code === 'GYM' ? amenity : null) } }),
+      fn({
+        amenity: { findFirst: async ({ where }: { where: { code: string } }) => (where.code === 'GYM' ? amenity : null) },
+        reservation: {
+          findMany: async () => opts.upcoming ?? [],
+          findFirst: async () => opts.owned ?? null,
+        },
+      }),
   };
   const reservations = {
+    cancel: async (_ctx: unknown, id: string) => {
+      if (opts.cancelError) throw opts.cancelError;
+      cancelled.push(id);
+      return { id, status: 'CANCELLED' };
+    },
     simulate: async () =>
       opts.simulateOk === false
         ? { ok: false, message: 'Ya está reservado en ese horario.' }
@@ -55,7 +68,7 @@ function fakes(opts: { simulateOk?: boolean; createdStatus?: string; createError
       return 'wamid.IMG';
     },
   };
-  return { prisma, reservations, access, sender, pending: new PendingBookingStore(), sent, created };
+  return { prisma, reservations, access, sender, pending: new PendingBookingStore(), sent, created, cancelled };
 }
 
 function toolsFor(f: ReturnType<typeof fakes>, turnId: string, now = new Date('2026-12-02T10:00:00Z')) {
@@ -272,4 +285,78 @@ describe('reservation tools', () => {
       expect(f.created).toHaveLength(0);
     },
   );
+
+  const REF = '11111111-2222-4333-8444-555555555555';
+  const OWN = {
+    id: REF,
+    status: 'CONFIRMED',
+    startsAt: new Date('2099-01-15T23:00:00Z'),
+    endsAt: new Date('2099-01-16T00:00:00Z'),
+    amenities: [{ amenity: { name: 'Gimnasio' } }],
+  };
+
+  it('list_my_reservations shows own upcoming reservations with an internal ref', async () => {
+    const f = fakes({ upcoming: [OWN] });
+    const out = await toolsFor(f, 'm1').run('list_my_reservations', {});
+    expect(out).toMatch(/Gimnasio/);
+    expect(out).toMatch(/ref=11111111/);
+  });
+
+  it('list_my_reservations says so when there is nothing upcoming', async () => {
+    const out = await toolsFor(fakes(), 'm1').run('list_my_reservations', {});
+    expect(out).toMatch(/No tiene reservas próximas/);
+  });
+
+  it('propose_cancellation refuses a reservation that is not the resident\'s', async () => {
+    const f = fakes({ owned: null });
+    const out = await toolsFor(f, 'm1').run('propose_cancellation', { reservation_ref: REF });
+    expect(out).toMatch(/No encontré esa reserva/);
+    expect(f.pending.getCancel('t1', resident.waId)).toBeUndefined();
+  });
+
+  it('propose_cancellation respects the minimum notice of the cancellation policy', async () => {
+    const soon = { ...OWN, startsAt: new Date('2026-12-02T12:00:00Z'), endsAt: new Date('2026-12-02T13:00:00Z') };
+    const f = fakes({ owned: soon, policy: { minHoursBefore: 24 } });
+    const out = await toolsFor(f, 'm1').run('propose_cancellation', { reservation_ref: REF });
+    expect(out).toMatch(/al menos 24 horas/);
+    expect(f.pending.getCancel('t1', resident.waId)).toBeUndefined();
+  });
+
+  it('a yes in a later message cancels the proposed reservation', async () => {
+    const f = fakes({ owned: OWN });
+    await toolsFor(f, 'm1').run('propose_cancellation', { reservation_ref: REF });
+    const out = await toolsFor(f, 'm2').preempt!('sí');
+    expect(out).toMatch(/Reserva cancelada: Gimnasio/);
+    expect(f.cancelled).toEqual([REF]);
+  });
+
+  it('a no keeps the reservation', async () => {
+    const f = fakes({ owned: OWN });
+    await toolsFor(f, 'm1').run('propose_cancellation', { reservation_ref: REF });
+    const out = await toolsFor(f, 'm2').preempt!('no');
+    expect(out).toMatch(/sigue activa/);
+    expect(f.cancelled).toHaveLength(0);
+  });
+
+  it('a yes in the same message as the cancellation proposal does not cancel', async () => {
+    const f = fakes({ owned: OWN });
+    const tools = toolsFor(f, 'm1');
+    await tools.run('propose_cancellation', { reservation_ref: REF });
+    expect(await tools.preempt!('sí')).toBeNull();
+    expect(f.cancelled).toHaveLength(0);
+  });
+
+  it('resend_pass sends the QR of an own confirmed reservation', async () => {
+    const f = fakes({ owned: OWN });
+    const out = await toolsFor(f, 'm1').run('resend_pass', { reservation_ref: REF });
+    expect(out).toMatch(/Pase reenviado/);
+    expect(f.sent).toHaveLength(1);
+  });
+
+  it('resend_pass refuses a reservation that is not confirmed', async () => {
+    const f = fakes({ owned: { ...OWN, status: 'PENDING_PAYMENT' } });
+    const out = await toolsFor(f, 'm1').run('resend_pass', { reservation_ref: REF });
+    expect(out).toMatch(/Solo se puede reenviar/);
+    expect(f.sent).toHaveLength(0);
+  });
 });

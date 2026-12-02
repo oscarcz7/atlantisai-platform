@@ -33,8 +33,16 @@ interface PendingBooking {
 }
 
 /** Per-resident proposals waiting for a yes. In memory on purpose: a restart drops pending proposals. */
+export interface PendingCancel {
+  reservationId: string;
+  label: string;
+  proposedInTurn: string;
+  createdAt: number;
+}
+
 export class PendingBookingStore {
   private readonly items = new Map<string, PendingBooking>();
+  private readonly cancels = new Map<string, PendingCancel>();
 
   private key(tenantId: string, waId: string): string {
     return `${tenantId}:${waId}`;
@@ -57,6 +65,24 @@ export class PendingBookingStore {
   clear(tenantId: string, waId: string): void {
     this.items.delete(this.key(tenantId, waId));
   }
+
+  setCancel(tenantId: string, waId: string, cancel: PendingCancel): void {
+    this.cancels.set(this.key(tenantId, waId), cancel);
+  }
+
+  getCancel(tenantId: string, waId: string, now = Date.now()): PendingCancel | undefined {
+    const item = this.cancels.get(this.key(tenantId, waId));
+    if (!item) return undefined;
+    if (now - item.createdAt > PENDING_TTL_MS) {
+      this.cancels.delete(this.key(tenantId, waId));
+      return undefined;
+    }
+    return item;
+  }
+
+  clearCancel(tenantId: string, waId: string): void {
+    this.cancels.delete(this.key(tenantId, waId));
+  }
 }
 
 interface ReservationToolDeps {
@@ -69,6 +95,32 @@ interface ReservationToolDeps {
 }
 
 export const RESERVATION_TOOL_DEFINITIONS: ToolDefinition[] = [
+  {
+    name: 'list_my_reservations',
+    description:
+      'Lista las reservas próximas del residente con su referencia interna (ref). La referencia es para usar en otras herramientas: no la muestres al residente.',
+    input_schema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'propose_cancellation',
+    description:
+      'Prepara la cancelación de una reserva del residente para que la confirme. No cancela nada todavía. Usa la ref de list_my_reservations.',
+    input_schema: {
+      type: 'object',
+      properties: { reservation_ref: { type: 'string', description: 'Referencia interna de la reserva.' } },
+      required: ['reservation_ref'],
+    },
+  },
+  {
+    name: 'resend_pass',
+    description:
+      'Reenvía por WhatsApp el pase QR de una reserva confirmada del residente. Usa la ref de list_my_reservations.',
+    input_schema: {
+      type: 'object',
+      properties: { reservation_ref: { type: 'string', description: 'Referencia interna de la reserva.' } },
+      required: ['reservation_ref'],
+    },
+  },
   {
     name: 'check_availability',
     description:
@@ -306,6 +358,49 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
       }
     }
 
+    if (name === 'list_my_reservations') {
+      const rows = await listUpcoming();
+      if (rows.length === 0) return 'No tiene reservas próximas.';
+      return rows
+        .map((r) => `- ${r.amenityName}, ${formatWhen(r.startsAt.toISOString(), r.endsAt.toISOString())} (${r.status === 'CONFIRMED' ? 'confirmada' : 'pendiente de pago'}) ref=${r.id}`)
+        .join('\n');
+    }
+
+    if (name === 'propose_cancellation') {
+      const ref = refOf(input);
+      if (!ref) return 'Falta la referencia de la reserva.';
+      const row = await findOwnReservation(ref);
+      if (!row) return 'No encontré esa reserva entre las del residente.';
+      if (row.startsAt.getTime() <= now().getTime()) return 'Esa reserva ya ocurrió y no se puede cancelar.';
+      const policy = await deps.prisma.tenantSettings.findUnique({
+        where: { tenantId: resident.tenantId },
+        select: { cancellationPolicy: true },
+      });
+      const minHours = (policy?.cancellationPolicy as { minHoursBefore?: unknown } | null)?.minHoursBefore;
+      const hoursLeft = (row.startsAt.getTime() - now().getTime()) / 3_600_000;
+      if (typeof minHours === 'number' && minHours > 0 && hoursLeft < minHours) {
+        return `Las reservas solo pueden cancelarse con al menos ${minHours} horas de anticipación. Informa al residente que administración puede revisar el caso.`;
+      }
+      const label = `${row.amenityName}, ${formatWhen(row.startsAt.toISOString(), row.endsAt.toISOString())}`;
+      deps.pending.setCancel(resident.tenantId, resident.waId, {
+        reservationId: row.id,
+        label,
+        proposedInTurn: turnId,
+        createdAt: Date.now(),
+      });
+      return `Propuesta de cancelar: ${label}. Pide al residente que responda sí para cancelarla o no para conservarla. Todavía no está cancelada.`;
+    }
+
+    if (name === 'resend_pass') {
+      const ref = refOf(input);
+      if (!ref) return 'Falta la referencia de la reserva.';
+      const row = await findOwnReservation(ref);
+      if (!row) return 'No encontré esa reserva entre las del residente.';
+      if (row.status !== 'CONFIRMED') return 'Solo se puede reenviar el pase de una reserva confirmada.';
+      await sendPass(row.id, row.amenityName, formatWhen(row.startsAt.toISOString(), row.endsAt.toISOString()));
+      return `Pase reenviado por WhatsApp: ${row.amenityName}.`;
+    }
+
     return `Herramienta desconocida: ${name}.`;
   }
 
@@ -337,21 +432,109 @@ export function createReservationTools(deps: ReservationToolDeps, resident: Resi
    * A yes/no to a proposal made in an earlier message is decided here, not by the model: the
    * booking is created only if the resident clearly agreed to what was proposed.
    */
-  async function preempt(text: string): Promise<string | null> {
-    const pending = deps.pending.get(resident.tenantId, resident.waId, Date.now());
-    if (!pending || pending.proposedInTurn === turnId) return null;
-    const decision = classifyAnswer(text);
-    if (decision === 'yes') {
-      try {
-        return await run('confirm_booking', {});
-      } catch (err) {
-        console.warn(JSON.stringify({ event: 'wa.confirm_failed', reason: err instanceof Error ? err.name : 'unknown' }));
-        return 'Tuvimos un problema al confirmar tu reserva. Intenta de nuevo en unos minutos.';
-      }
+  function refOf(input: unknown): string | null {
+    const ref = (input as { reservation_ref?: unknown } | null)?.reservation_ref;
+    return typeof ref === 'string' && /^[0-9a-f-]{36}$/i.test(ref) ? ref : null;
+  }
+
+  /** Upcoming reservations of this resident only (ownership is checked by personId). */
+  async function listUpcoming() {
+    return deps.prisma.withTenant(ctx, async (tx) => {
+      const rows = await tx.reservation.findMany({
+        where: {
+          tenantId: resident.tenantId,
+          personId: resident.personId,
+          status: { in: ['CONFIRMED', 'PENDING_PAYMENT'] },
+          endsAt: { gt: now() },
+        },
+        orderBy: { startsAt: 'asc' },
+        take: 10,
+        include: { amenities: { include: { amenity: { select: { name: true } } } } },
+      });
+      return rows.map((r) => ({
+        id: r.id,
+        status: r.status,
+        startsAt: r.startsAt,
+        endsAt: r.endsAt,
+        amenityName: r.amenities.map((a) => a.amenity.name).join(' + ') || 'Área',
+      }));
+    });
+  }
+
+  async function findOwnReservation(id: string) {
+    const rows = await listUpcoming();
+    const direct = rows.find((r) => r.id === id);
+    if (direct) return direct;
+    // Also allow confirmed reservations already started (pass resend during the booking window).
+    return deps.prisma.withTenant(ctx, async (tx) => {
+      const row = await tx.reservation.findFirst({
+        where: { id, tenantId: resident.tenantId, personId: resident.personId },
+        include: { amenities: { include: { amenity: { select: { name: true } } } } },
+      });
+      if (!row) return null;
+      return {
+        id: row.id,
+        status: row.status,
+        startsAt: row.startsAt,
+        endsAt: row.endsAt,
+        amenityName: row.amenities.map((a) => a.amenity.name).join(' + ') || 'Área',
+      };
+    });
+  }
+
+  /** Sends the QR image of a confirmed reservation; throws if the image cannot be produced. */
+  async function sendPass(reservationId: string, amenityName: string, when: string): Promise<void> {
+    const ticket = await deps.access.getReservationTicket(ctx, reservationId);
+    const base64 = ticket.qrDataUrl.split(',')[1];
+    if (!base64) throw new Error('el ticket no trae imagen QR');
+    const mediaId = await deps.sender.uploadImage(resident.phoneNumberId, Buffer.from(base64, 'base64'));
+    await deps.sender.sendImage({
+      phoneNumberId: resident.phoneNumberId,
+      to: resident.waId,
+      mediaId,
+      caption: `Pase de acceso: ${amenityName}, ${when}. Presenta este código QR en el lector del área.`,
+    });
+  }
+
+  async function confirmCancel(): Promise<string> {
+    const pending = deps.pending.getCancel(resident.tenantId, resident.waId, Date.now());
+    if (!pending) return 'No hay una cancelación pendiente.';
+    deps.pending.clearCancel(resident.tenantId, resident.waId);
+    try {
+      await deps.reservations.cancel(ctx, pending.reservationId, 'Cancelada por el residente por WhatsApp', now());
+      return `Reserva cancelada: ${pending.label}.`;
+    } catch (err) {
+      if (err instanceof DomainError) return `No se pudo cancelar la reserva: ${err.message}`;
+      console.warn(JSON.stringify({ event: 'wa.cancel_failed', reason: err instanceof Error ? err.name : 'unknown' }));
+      return 'Tuvimos un problema al cancelar la reserva. Intenta de nuevo en unos minutos.';
     }
-    if (decision === 'no') {
-      deps.pending.clear(resident.tenantId, resident.waId);
-      return 'Listo, no hice ninguna reserva.';
+  }
+
+  async function preempt(text: string): Promise<string | null> {
+    const decision = classifyAnswer(text);
+    const pending = deps.pending.get(resident.tenantId, resident.waId, Date.now());
+    if (pending && pending.proposedInTurn !== turnId) {
+      if (decision === 'yes') {
+        try {
+          return await run('confirm_booking', {});
+        } catch (err) {
+          console.warn(JSON.stringify({ event: 'wa.confirm_failed', reason: err instanceof Error ? err.name : 'unknown' }));
+          return 'Tuvimos un problema al confirmar tu reserva. Intenta de nuevo en unos minutos.';
+        }
+      }
+      if (decision === 'no') {
+        deps.pending.clear(resident.tenantId, resident.waId);
+        return 'Listo, no hice ninguna reserva.';
+      }
+      return null;
+    }
+    const cancel = deps.pending.getCancel(resident.tenantId, resident.waId, Date.now());
+    if (cancel && cancel.proposedInTurn !== turnId) {
+      if (decision === 'yes') return confirmCancel();
+      if (decision === 'no') {
+        deps.pending.clearCancel(resident.tenantId, resident.waId);
+        return 'Listo, la reserva sigue activa.';
+      }
     }
     return null;
   }
